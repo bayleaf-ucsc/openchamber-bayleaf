@@ -1,6 +1,6 @@
 {
   "name": "openchamber-bayleaf",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sign in to BayLeaf from OpenChamber and use its curated, zero-data-retention models.",
   "private": true,
   "type": "module",

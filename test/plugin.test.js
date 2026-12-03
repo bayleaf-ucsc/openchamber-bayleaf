@@ -6,6 +6,7 @@ import plugin from '../plugin/index.js';
 
 const API = 'https://api.bayleaf.dev';
 const KEY = 'sk-bayleaf-test';
+const DEVICE = '0123456789abcdef0123456789abcdef';
 
 const remoteConfig = (models = { 'openrouter:a/b': { name: 'A B', cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0 } } }) => ({
   config: {
@@ -184,7 +185,7 @@ test('signed in: applies models, default model and hosted skills; skips duplicat
 test('sign-in poll starts only when OpenCode waits for it, and returns the key as an oauth credential', async () => {
   let polls = 0;
   routes['/auth/claim/initiate'] = () =>
-    json(200, { device_code: 'd1', user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=ABCD-EFGH`, expires_in: 600, poll_interval: 1 });
+    json(200, { device_code: DEVICE, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=ABCD-EFGH`, expires_in: 600, poll_interval: 1 });
   routes['/auth/claim/poll'] = () => (++polls < 2 ? json(202, { status: 'pending' }) : json(200, { status: 'approved', key: KEY }));
   const { ctx, state } = fakeContext();
   const dispose = await plugin.setup(ctx);
@@ -203,7 +204,7 @@ test('a new sign-in stops the old poll before it can collect a key', async () =>
   const polled = [];
   let device = 0;
   routes['/auth/claim/initiate'] = () =>
-    json(200, { device_code: `d${++device}`, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=X`, expires_in: 600 });
+    json(200, { device_code: `${DEVICE}${++device}`, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=X`, expires_in: 600 });
   routes['/auth/claim/poll'] = ({ search }) => {
     polled.push(new URLSearchParams(search).get('d'));
     return json(202, { status: 'pending' });
@@ -219,10 +220,10 @@ test('a new sign-in stops the old poll before it can collect a key', async () =>
   await tick(20);
   await method.authorize({});
   const result = await firstResult;
-  expect(result).toContain('replaced or cancelled');
+  expect(result).toContain('replaced');
   const afterStop = polled.length;
   await tick(1700);
-  expect(polled.slice(afterStop).includes('d1')).toBe(false);
+  expect(polled.slice(afterStop).includes(`${DEVICE}1`)).toBe(false);
   dispose();
 });
 
@@ -243,7 +244,7 @@ test('a sign-in that cannot start returns a failed authorization instead of thro
 });
 
 test('denied and expired claims end the poll with a message', async () => {
-  routes['/auth/claim/initiate'] = () => json(200, { device_code: 'd', user_code: 'U', claim_url: `${API}/auth/claim?c=U`, expires_in: 600 });
+  routes['/auth/claim/initiate'] = () => json(200, { device_code: DEVICE, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=ABCD-EFGH`, expires_in: 600 });
   routes['/auth/claim/poll'] = () => json(410, { status: 'denied' });
   const { ctx, state } = fakeContext();
   const dispose = await plugin.setup(ctx);
@@ -254,7 +255,7 @@ test('denied and expired claims end the poll with a message', async () => {
 });
 
 test('a claim URL off the BayLeaf origin is refused', async () => {
-  routes['/auth/claim/initiate'] = () => json(200, { device_code: 'd', user_code: 'U', claim_url: 'https://evil.example/claim', expires_in: 600 });
+  routes['/auth/claim/initiate'] = () => json(200, { device_code: DEVICE, user_code: 'ABCD-EFGH', claim_url: 'https://evil.example/claim', expires_in: 600 });
   const { ctx, state } = fakeContext();
   const dispose = await plugin.setup(ctx);
   const authorization = await oauthMethod(state).authorize({});
@@ -327,4 +328,158 @@ test('two instances share no state', async () => {
   expect(project(b.state).defaultModel).toBeUndefined();
   disposeA();
   disposeB();
+});
+
+// Regression tests for the independent review's findings.
+
+const claimBody = (n = '') => ({ device_code: `${DEVICE}${n}`, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=ABCD-EFGH`, expires_in: 600 });
+
+test('overlapping sign-ins: only the newest one polls', async () => {
+  const polled = [];
+  let release;
+  let device = 0;
+  routes['/auth/claim/initiate'] = async () => {
+    const n = ++device;
+    if (n === 1) await new Promise((resolve) => (release = resolve)); // the first answer arrives late
+    return json(200, claimBody(n));
+  };
+  routes['/auth/claim/poll'] = ({ search }) => {
+    polled.push(new URLSearchParams(search).get('d'));
+    return json(202, { status: 'pending' });
+  };
+  const { ctx, state } = fakeContext();
+  const dispose = await plugin.setup(ctx);
+  const method = oauthMethod(state);
+  const first = method.authorize({});
+  await tick(10);
+  const second = await method.authorize({});
+  release();
+  const late = await first;
+  expect(await failure(late.callback)).toContain('replaced');
+  void second.callback.then(() => {}, () => {});
+  await tick(50);
+  expect(polled.every((d) => d === `${DEVICE}2`)).toBe(true);
+  dispose();
+});
+
+test('a credential event for an existing login does not stop a new sign-in', async () => {
+  let polls = 0;
+  routes['/auth/claim/initiate'] = () => json(200, claimBody());
+  routes['/auth/claim/poll'] = () => (++polls < 3 ? json(202, { status: 'pending' }) : json(200, { status: 'approved', key: KEY }));
+  const { ctx, state, emit } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  const authorization = await oauthMethod(state).authorize({});
+  const result = authorization.callback.then((credential) => credential.access, (error) => error.message);
+  emit({ type: 'credential.updated', data: { integrationID: 'bayleaf-remote' } }); // same cred_1, a rename say
+  expect(await result).toBe(KEY);
+  dispose();
+});
+
+test('malformed claim fields return a failed sign-in instead of rejecting authorize()', async () => {
+  routes['/auth/claim/initiate'] = () => json(200, { ...claimBody(), expires_in: { toString: 1, valueOf: 1 }, poll_interval: 'x' });
+  const { ctx, state } = fakeContext();
+  const dispose = await plugin.setup(ctx);
+  const authorization = await oauthMethod(state).authorize({});
+  expect(authorization.url).toBe(`${API}/auth/claim?c=ABCD-EFGH`); // bad numbers fall back to defaults
+  void authorization.callback.then(() => {}, () => {});
+  routes['/auth/claim/initiate'] = () => json(200, { ...claimBody(), device_code: { valueOf: 1 } });
+  const bad = await oauthMethod(state).authorize({});
+  expect(await failure(bad.callback)).toContain('unexpected sign-in response');
+  routes['/auth/claim/initiate'] = () => json(200, { ...claimBody(), claim_url: 'http://api.bayleaf.dev/auth/claim?c=X' });
+  expect(await failure((await oauthMethod(state).authorize({})).callback)).toContain('unexpected sign-in response');
+  dispose();
+});
+
+test('requests refuse redirects; skill sources and files stay under the hosted skills folder', async () => {
+  routes['/.well-known/opencode/config'] = () =>
+    json(200, {
+      config: {
+        ...remoteConfig().config,
+        skills: ['HTTPS://api.bayleaf.dev/docs/opencode/skills/', 'https://api.bayleaf.dev/v1/', 'https://evil.example/skills/'],
+      },
+    });
+  routes['/docs/opencode/skills/index.json'] = () =>
+    json(200, {
+      skills: [
+        { name: 'bayleaf-platform', files: ['bayleaf-platform.md'] },
+        { name: 'escape', files: ['../../../v1/models.md'] },
+        { name: '..', files: ['x.md'] },
+      ],
+    });
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  expect(calls.every((call) => call.init.redirect === 'error')).toBe(true);
+  expect(calls.every((call) => !call.path.startsWith('/v1'))).toBe(true);
+  expect(calls.filter((call) => call.path.endsWith('index.json')).length).toBe(1);
+  expect(project(state).skills.map((skill) => skill.name)).toEqual(['bayleaf-platform']);
+  dispose();
+});
+
+test('a sign-out during a slow refresh does not apply the old account', async () => {
+  let release;
+  const { ctx, state, emit } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  routes['/.well-known/opencode/config'] = async () => {
+    await new Promise((resolve) => (release = resolve));
+    return json(200, remoteConfig({ 'openrouter:new/model': { name: 'New' } }));
+  };
+  intervals[0].fn();
+  await tick(10);
+  state.credential = undefined; // signed out while the fetch is blocked
+  emit({ type: 'credential.updated', data: { integrationID: 'bayleaf-remote' } });
+  release();
+  await tick(50);
+  const result = project(state);
+  expect(result.defaultModel).toBeUndefined();
+  expect(result.providers.get('bayleaf-remote').models.size).toBe(0);
+  dispose();
+});
+
+test('a failed reload is retried on the next refresh even if nothing changed', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  let failReload = true;
+  ctx.provider.reload = async () => {
+    state.reloads++;
+    if (failReload) throw new Error('reload failed');
+  };
+  const dispose = await plugin.setup(ctx);
+  routes['/.well-known/opencode/config'] = () => json(200, remoteConfig({ 'openrouter:c/d': { name: 'C D' } }));
+  intervals[0].fn();
+  await tick(20);
+  expect(state.reloads).toBe(1);
+  failReload = false;
+  intervals[0].fn();
+  await tick(20);
+  expect(state.reloads).toBe(2);
+  intervals[0].fn();
+  await tick(20);
+  expect(state.reloads).toBe(2);
+  dispose();
+});
+
+test('with a terminal login present, hosted skills are not embedded a second time', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  ctx.integration.list = async () => [{ id: 'https://api.bayleaf.dev', connections: [{ type: 'credential', id: 'cred_cli' }] }];
+  const dispose = await plugin.setup(ctx);
+  expect(calls.some((call) => call.path.endsWith('index.json'))).toBe(false);
+  expect(project(state).skills.length).toBe(0);
+  expect(project(state).defaultModel).toBe('bayleaf-remote/openrouter:a/b');
+  dispose();
+});
+
+test('logs carry a category, never response text or the key', async () => {
+  const lines = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => lines.push(args.join(' '));
+  try {
+    routes['/.well-known/opencode/config'] = () => new Response(`not json ${KEY}`, { status: 200 });
+    const { ctx } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+    const dispose = await plugin.setup(ctx);
+    dispose();
+  } finally {
+    console.warn = realWarn;
+  }
+  expect(lines.length).toBeGreaterThan(0);
+  expect(lines.join('\n')).not.toContain('sk-bayleaf');
+  expect(lines.join('\n')).toContain('malformed response');
 });

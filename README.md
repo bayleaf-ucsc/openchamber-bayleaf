@@ -28,7 +28,7 @@ To sign out, open Settings → Providers → BayLeaf and remove the connection.
 
 ## What runs on your computer
 
-One file, [`plugin/index.js`](plugin/index.js), about 400 lines of plain JavaScript
+One file, [`plugin/index.js`](plugin/index.js), about 500 lines of plain JavaScript
 with no dependencies. OpenChamber hands it to the OpenCode server it runs, and
 OpenCode runs it with your user account's access, like any OpenCode plugin. The
 extension has no page, no background service and no other code. It also ships the
@@ -43,15 +43,15 @@ While the extension is on, the plugin:
 - **hides OpenCode Zen** (provider `opencode`), even before you sign in. Zen's free
   models keep prompts and completions to train or improve those models, which does
   not fit BayLeaf's zero-data-retention posture. Turn the extension off to get Zen
-  back.
+  back. (A provider you define yourself in OpenCode's config is yours to keep.)
 
 OpenCode stores your BayLeaf key in its own credential store, the same place it
 keeps other provider logins. The plugin writes no files and keeps nothing else.
 
-## What it sends, and where
+## What the plugin sends, and where
 
-Every request goes to `https://api.bayleaf.dev`, with a 10-second deadline. There is
-no telemetry and no other destination.
+The plugin's own requests all go to `https://api.bayleaf.dev`. Each has a 10-second
+deadline, and redirects are refused. There is no telemetry and no other destination.
 
 | When | Request | Carries |
 |---|---|---|
@@ -59,7 +59,13 @@ no telemetry and no other destination.
 | While you approve | `GET /auth/claim/poll?d=…` about every 1.5 s, up to 10 minutes | the one-time device code; the reply carries your key once |
 | Startup, sign-in, sign-out, every 10 minutes | `GET /.well-known/opencode/config` | your key, to get the curated models |
 | Same times | `GET /docs/opencode/skills/…` | nothing (public files) |
-| When you chat with a BayLeaf model | OpenCode sends the conversation to `/v1/chat/completions` | your key, your prompts and context |
+
+Two other parties take part, outside the plugin:
+
+- **Your browser**, when you approve: it opens BayLeaf's approval page, which signs
+  you in through UCSC's identity provider (via CILogon) if you are not signed in yet.
+- **OpenCode itself**, when you chat with a BayLeaf model: it sends the conversation
+  to `https://api.bayleaf.dev/v1/chat/completions` with your key.
 
 The key BayLeaf hands over is your existing BayLeaf API key (it creates one if you
 have none), the same one shown on your [dashboard](https://api.bayleaf.dev/).
@@ -79,29 +85,36 @@ could ship a version that logs content, and nothing technical stops that.
 BayLeaf's [privacy notice](https://github.com/bayleaf-ucsc/bayleaf/blob/main/PRIVACY.md)
 has the full account.
 
-Outside that boundary: OpenCode keeps your session history on your own computer, and
+Outside that boundary: the OpenCode server that OpenChamber talks to keeps your
+session history in its own storage (on your computer, for the desktop app), and
 OpenChamber's other features (other providers, other extensions) follow their own
 terms. BayLeaf Sealed, the encrypted lane, is not part of this extension.
 
 ## Signing out and revoking
 
-Removing the connection in Settings → Providers deletes the key from OpenCode on this
-computer. It does not revoke the key, because the same key may work in your other
+Removing a BayLeaf connection in Settings → Providers deletes that saved key from
+OpenCode. It does not revoke the key, because the same key may work in your other
 apps. To revoke it everywhere, use your [BayLeaf dashboard](https://api.bayleaf.dev/).
 
 ## Known limits
 
 - **A cancelled sign-in can still finish in the browser.** OpenCode 2.4's plugin API
-  does not tell a plugin when you cancel a sign-in. If you cancel in OpenChamber and
-  then still approve that same request in the browser before it expires, the plugin
-  receives your key and drops it: OpenCode stores nothing, because the sign-in was
-  cancelled. Starting a new sign-in, signing in from another project, or quitting
-  OpenChamber stops the old request for good.
+  does not tell a plugin when you cancel a sign-in, so the plugin keeps checking
+  until the request expires (10 minutes). If you cancel in OpenChamber and then still
+  approve that same request in the browser, the plugin receives your key and drops
+  it: OpenCode stores nothing, because the sign-in was cancelled. To avoid this, deny
+  or ignore a request you cancelled. Starting a new sign-in, a sign-in completing in
+  another project, or turning the extension off or quitting OpenChamber ends the old
+  request's checks (a check already under way is abandoned).
+- **A sign-in that cannot start** (BayLeaf unreachable, too many requests) shows as a
+  failed sign-in with the reason, rather than an error from OpenCode.
 - **Alongside a terminal login.** If you already ran
-  `opencode auth login https://api.bayleaf.dev`, both logins work and the models
-  appear once. Connect provider then lists BayLeaf twice (the extension's entry and
-  `api.bayleaf.dev`). Skills are not duplicated. Keep one: either remove the terminal
-  login's connection, or don't sign in with the extension.
+  `opencode auth login https://api.bayleaf.dev`, installing the extension leaves that
+  login working. If you also sign in with the extension, both feed the same
+  `bayleaf-remote` provider with the same models, the extension's key is used, the
+  hosted skills appear once, and Connect provider lists BayLeaf twice (the
+  extension's entry and `api.bayleaf.dev`). Keep one: remove the terminal login's
+  connection, or don't sign in with the extension.
 - **Curated-model changes** reach you within about 10 minutes, or at once when you
   sign in again or restart OpenChamber.
 

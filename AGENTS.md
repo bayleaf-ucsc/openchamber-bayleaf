@@ -26,13 +26,24 @@ satellite of the BayLeaf monorepo
 - **Every request has a deadline** (`request()` adds one) and talks only to
   `https://api.bayleaf.dev`. Do not add another destination without updating the
   README's table.
-- **The sign-in poll is lazy and stoppable.** It starts on the callback's first
-  `then()` and stops when a new sign-in starts, a credential arrives, or the plugin is
-  disposed. Never log the key or the device code.
-- **`authorize()` never throws.** A failure returns an authorization whose callback
-  rejects with a readable reason, so OpenChamber shows it instead of a server error.
-- **Refresh keeps the last good config** when BayLeaf is unreachable; only sign-out
-  clears it.
+- **Requests go only to validated `https://api.bayleaf.dev` URLs** (`apiURL()`), with
+  `redirect: 'error'`. Skill files must sit under `/docs/opencode/skills/<name>/`.
+- **The sign-in poll is stoppable.** It stops when a new sign-in starts (the slot is
+  claimed before any `await`), when a different credential arrives, or when the
+  plugin is disposed. OpenCode 2.4.3 gives the plugin no cancel signal, so a cancel
+  in OpenChamber is not seen; the README says so. An approval already received is
+  returned, never dropped by the plugin.
+- **Logs carry fixed categories** (`describe()`), never error messages, response text,
+  the key or the device code.
+- **`authorize()` never throws.** Every failure returns an authorization whose callback
+  rejects with a readable reason; OpenChamber shows it as a failed sign-in. (The
+  promise adapter turns that rejection into an Effect defect; a typed failure is not
+  available to promise-API plugins.)
+- **Refresh keeps the last good config** for the same key when BayLeaf is
+  unreachable, commits only if the credential is unchanged after the fetches, and
+  retries a failed reload on the next pass. Sign-out clears it.
+- **With a terminal login present, skip embedding hosted skills**: its remote config
+  loads them already, later in OpenCode's transform order.
 - **Signed out, leave a `bayleaf-remote` provider defined elsewhere alone**, so the
   extension never breaks a terminal (`opencode auth login`) setup.
 - Integration ID and provider ID are both `bayleaf-remote`. They must match, or
