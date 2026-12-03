@@ -1,0 +1,24 @@
+{
+  "name": "openchamber-bayleaf",
+  "version": "0.1.0",
+  "description": "Sign in to BayLeaf from OpenChamber and use its curated, zero-data-retention models.",
+  "private": true,
+  "type": "module",
+  "repository": "https://github.com/bayleaf-ucsc/openchamber-bayleaf",
+  "scripts": {
+    "check": "openchamber-guest-check",
+    "test": "bun test"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": { "openchamber": ">=2.8.2" },
+    "id": "bayleaf",
+    "name": "BayLeaf",
+    "icon": "leaf",
+    "contributes": {
+      "opencodePlugin": "plugin",
+      "providerLogos": { "bayleaf-remote": "assets/bayleaf.png" }
+    }
+  },
+  "dependencies": { "@openchamber/sdk": "2.8.2" }
+}
