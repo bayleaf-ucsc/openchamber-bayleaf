@@ -204,7 +204,7 @@ test('a new sign-in stops the old poll before it can collect a key', async () =>
   const polled = [];
   let device = 0;
   routes['/auth/claim/initiate'] = () =>
-    json(200, { device_code: `${DEVICE}${++device}`, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=X`, expires_in: 600 });
+    json(200, { device_code: `${DEVICE}${++device}`, user_code: 'ABCD-EFGH', claim_url: `${API}/auth/claim?c=ABCD-EFGH`, expires_in: 600 });
   routes['/auth/claim/poll'] = ({ search }) => {
     polled.push(new URLSearchParams(search).get('d'));
     return json(202, { status: 'pending' });
@@ -482,4 +482,92 @@ test('logs carry a category, never response text or the key', async () => {
   expect(lines.length).toBeGreaterThan(0);
   expect(lines.join('\n')).not.toContain('sk-bayleaf');
   expect(lines.join('\n')).toContain('malformed response');
+});
+
+// Second review round.
+
+test('the claim URL must name the code shown; skill sources take no query', async () => {
+  routes['/auth/claim/initiate'] = () => json(200, { ...claimBody(), claim_url: `${API}/auth/claim?c=OTHER-CODE` });
+  const { ctx, state } = fakeContext();
+  const dispose = await plugin.setup(ctx);
+  expect(await failure((await oauthMethod(state).authorize({})).callback)).toContain('unexpected sign-in response');
+  dispose();
+
+  routes['/.well-known/opencode/config'] = () =>
+    json(200, { config: { ...remoteConfig().config, skills: [`${API}/docs/opencode/skills/?x=1`, `${API}/docs/opencode/skills/#f`] } });
+  const signedIn = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const disposeB = await plugin.setup(signedIn.ctx);
+  expect(calls.some((call) => call.path.endsWith('index.json'))).toBe(false);
+  disposeB();
+});
+
+test('an approval already in flight is returned even if a newer sign-in replaced it', async () => {
+  let releasePoll;
+  let device = 0;
+  routes['/auth/claim/initiate'] = () => json(200, claimBody(++device));
+  routes['/auth/claim/poll'] = async ({ search }) => {
+    if (new URLSearchParams(search).get('d') === `${DEVICE}1`) {
+      await new Promise((resolve) => (releasePoll = resolve));
+      return json(200, { status: 'approved', key: KEY });
+    }
+    return json(202, { status: 'pending' });
+  };
+  // Hand the fake fetch a response even after its signal aborts, as a response that
+  // already arrived would be.
+  const routedFetch = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) => routedFetch(url, { ...init, signal: undefined });
+  const { ctx, state } = fakeContext();
+  const dispose = await plugin.setup(ctx);
+  const method = oauthMethod(state);
+  const first = await method.authorize({});
+  const result = first.callback.then((credential) => credential.access, (error) => error.message);
+  await tick(10);
+  const second = await method.authorize({});
+  void second.callback.then(() => {}, () => {});
+  releasePoll();
+  expect(await result).toBe(KEY);
+  dispose();
+});
+
+test('a credential event before a sign-in knows its starting credential does not stop it', async () => {
+  let releaseInitiate;
+  routes['/auth/claim/initiate'] = async () => {
+    await new Promise((resolve) => (releaseInitiate = resolve));
+    return json(200, claimBody());
+  };
+  let polls = 0;
+  routes['/auth/claim/poll'] = () => (++polls < 2 ? json(202, { status: 'pending' }) : json(200, { status: 'approved', key: KEY }));
+  const { ctx, state, emit } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const realActive = ctx.integration.connection.active;
+  let holdActive;
+  ctx.integration.connection.active = async () => {
+    if (holdActive) await holdActive;
+    return realActive();
+  };
+  const dispose = await plugin.setup(ctx);
+  let releaseActive;
+  holdActive = new Promise((resolve) => (releaseActive = resolve));
+  const pending = oauthMethod(state).authorize({});
+  emit({ type: 'credential.updated', data: { integrationID: 'bayleaf-remote' } });
+  await tick(10);
+  holdActive = undefined;
+  releaseActive();
+  await tick(10);
+  releaseInitiate();
+  const authorization = await pending;
+  expect(await authorization.callback.then((c) => c.access, (e) => e.message)).toBe(KEY);
+  dispose();
+});
+
+test('a terminal login signing in or out refreshes the skill choice at once', async () => {
+  const { ctx, state, emit } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  let terminal = false;
+  ctx.integration.list = async () => [{ id: 'https://api.bayleaf.dev', connections: terminal ? [{ type: 'credential', id: 'c' }] : [] }];
+  const dispose = await plugin.setup(ctx);
+  expect(project(state).skills.length).toBe(1);
+  terminal = true;
+  emit({ type: 'credential.updated', data: { integrationID: 'https://api.bayleaf.dev' } });
+  await tick(30);
+  expect(project(state).skills.length).toBe(0);
+  dispose();
 });

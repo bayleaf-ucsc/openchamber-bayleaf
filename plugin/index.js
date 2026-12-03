@@ -28,7 +28,8 @@
 // sign-in. See "Known limits" in README.md.
 
 const API = 'https://api.bayleaf.dev';
-const SKILLS_ROOT = `${API}/docs/opencode/skills/`;
+const SKILLS_PATH = '/docs/opencode/skills/';
+const TERMINAL_LOGIN_ID = API; // the integration `opencode auth login https://api.bayleaf.dev` creates
 const INTEGRATION_ID = 'bayleaf-remote';
 const PROVIDER_ID = 'bayleaf-remote';
 const METHOD_ID = 'browser';
@@ -113,10 +114,11 @@ function readRemoteConfig(body) {
   }
   if (Object.keys(models).length === 0) throw new SyntaxError('no BayLeaf models');
   const model = typeof config.model === 'string' && config.model.startsWith(`${PROVIDER_ID}/`) ? config.model : undefined;
+  // Only BayLeaf's own hosted skills folder, exactly, with no query or fragment.
   const skillSources = (Array.isArray(config.skills) ? config.skills : [])
     .map((source) => (typeof source === 'string' ? apiURL(source) : undefined))
-    .filter((url) => url && url.href.startsWith(SKILLS_ROOT))
-    .map((url) => (url.href.endsWith('/') ? url.href : `${url.href}/`));
+    .filter((url) => url && url.pathname === SKILLS_PATH && !url.search && !url.hash)
+    .map((url) => url.href);
   return { models, defaultModel: model?.slice(PROVIDER_ID.length + 1), skillSources };
 }
 
@@ -136,15 +138,15 @@ const SKILL_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.md$/;
 async function fetchHostedSkills(sources, dir, signal) {
   const skills = [];
   for (const base of sources) {
-    const index = await request(`${base}index.json`, signal);
+    const index = await request(new URL('index.json', base), signal);
     if (!index.ok) throw httpError(index.status);
     const listed = (await index.json())?.skills;
     for (const skill of Array.isArray(listed) ? listed : []) {
       const file = skill?.files?.[0];
       if (typeof skill?.name !== 'string' || !SKILL_NAME.test(skill.name)) continue;
       if (typeof file !== 'string' || !SKILL_FILE.test(file) || file.includes('..')) continue;
-      const url = apiURL(`${base}${skill.name}/${file}`);
-      if (!url?.href.startsWith(`${base}${skill.name}/`)) continue;
+      const url = apiURL(new URL(`${skill.name}/${file}`, base));
+      if (url?.pathname !== `${SKILLS_PATH}${skill.name}/${file}` || url.search || url.hash) continue;
       const response = await request(url, signal);
       if (!response.ok) throw httpError(response.status);
       const text = await response.text();
@@ -231,7 +233,7 @@ function readClaim(body) {
   const ok = (value, pattern) => typeof value === 'string' && pattern.test(value);
   if (!ok(body?.device_code, /^[A-Za-z0-9_-]{16,256}$/) || !ok(body?.user_code, /^[A-Za-z0-9-]{4,32}$/)) return undefined;
   const url = typeof body.claim_url === 'string' ? apiURL(body.claim_url) : undefined;
-  if (!url || url.pathname !== '/auth/claim') return undefined;
+  if (!url || url.pathname !== '/auth/claim' || url.hash || url.searchParams.get('c') !== body.user_code) return undefined;
   const seconds = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback);
   return {
     deviceCode: body.device_code,
@@ -286,7 +288,7 @@ export default {
       try {
         const result = await ctx.integration.list();
         const list = Array.isArray(result) ? result : Array.isArray(result?.data) ? result.data : [];
-        return list.some((integration) => integration?.id?.startsWith?.(API) && integration.connections?.length > 0);
+        return list.some((integration) => integration?.id === TERMINAL_LOGIN_ID && integration.connections?.length > 0);
       } catch {
         return false;
       }
@@ -308,14 +310,14 @@ export default {
       const before = await active();
       const sameKey = before.key && before.key === applied.key;
       const next = { key: before.key, config: sameKey ? applied.config : undefined, skills: sameKey ? applied.skills : [] };
+      let status; // undefined clears a "needs sign-in" mark
       if (before.key) {
         try {
           next.config = await fetchRemoteConfig(before.key, lifetime.signal);
-          await setStatus(before.connection, undefined);
         } catch (error) {
           if (lifetime.signal.aborted) return true;
           warn('config refresh failed; keeping the last good config', error);
-          if (error.status === 401) await setStatus(before.connection, { status: 'needs_auth' });
+          if (error.status === 401) status = { status: 'needs_auth' };
         }
         if (await hasTerminalLogin()) next.skills = [];
         else if (next.config) {
@@ -327,8 +329,11 @@ export default {
           }
         }
       }
-      if ((await active()).key !== before.key) return false;
+      const after = await active();
+      if (lifetime.signal.aborted) return true;
+      if (after.key !== before.key || after.id !== before.id) return false;
       applied = next;
+      if (before.key) await setStatus(before.connection, status);
       const state = JSON.stringify([next.config ?? null, next.skills]);
       if (!reload) reloaded = state;
       else if (state !== reloaded) {
@@ -342,9 +347,8 @@ export default {
     // afterwards, so a sign-in during the periodic check is never lost.
     let refreshing;
     let again = false;
-    const refreshSoon = (reload = true) => {
-      again = true;
-      refreshing ??= (async () => {
+    const worker = async (reload) => {
+      try {
         let first = true;
         while (again && !lifetime.signal.aborted) {
           again = false;
@@ -355,9 +359,14 @@ export default {
           }
           first = false;
         }
-      })().finally(() => {
+      } finally {
+        // Cleared in the same step that saw `again` false, so no trigger is stranded.
         refreshing = undefined;
-      });
+      }
+    };
+    const refreshSoon = (reload = true) => {
+      again = true;
+      refreshing ??= worker(reload);
       return refreshing;
     };
 
@@ -368,13 +377,16 @@ export default {
           types: ['credential.updated', 'credential.switched'],
           signal: lifetime.signal,
         })) {
-          if (event.data?.integrationID !== INTEGRATION_ID) continue;
-          // A new credential arrived some other way (say, a sign-in in another project):
-          // this location's sign-in is no longer needed.
-          if (signIn) {
+          const integrationID = event.data?.integrationID;
+          if (integrationID !== INTEGRATION_ID && integrationID !== TERMINAL_LOGIN_ID) continue;
+          // A new BayLeaf credential arrived some other way (say, a sign-in in another
+          // project): this location's sign-in is no longer needed. Only an attempt whose
+          // starting credential is known is compared, and only if it still owns the slot.
+          const attempt = signIn;
+          if (integrationID === INTEGRATION_ID && attempt?.ready) {
             const current = await active().catch(() => ({}));
-            if (current.key && current.id !== signIn.credentialID) {
-              signIn.controller.abort();
+            if (signIn === attempt && current.key && current.id !== attempt.credentialID) {
+              attempt.controller.abort();
               signIn = undefined;
             }
           }
@@ -387,7 +399,8 @@ export default {
 
     // Awaited before the transforms register: a session in a new directory starts a fresh
     // plugin instance and asks for its model at once, so a background load loses that race.
-    // Every request has a deadline, so a slow BayLeaf delays startup by at most that.
+    // Each request has its own 10-second deadline, so a slow BayLeaf delays startup by a
+    // bounded amount (a few requests' worth), never indefinitely.
     await refreshSoon(false);
 
     await ctx.integration.transform((integrations) => {
@@ -398,11 +411,12 @@ export default {
           // One sign-in at a time per location. Claim this slot before any await, so an
           // overlapping second click ends this one rather than racing it.
           signIn?.controller.abort();
-          const attempt = { controller: new AbortController(), credentialID: undefined };
+          const attempt = { controller: new AbortController(), credentialID: undefined, ready: false };
           signIn = attempt;
           const signal = AbortSignal.any([attempt.controller.signal, lifetime.signal]);
           try {
             attempt.credentialID = (await active()).id;
+            attempt.ready = true;
             const { claim, error } = await startClaim(signal);
             if (signIn !== attempt || signal.aborted) return failedAuthorization('This BayLeaf sign-in was replaced. Use the newer one.');
             if (error) return failedAuthorization(error);

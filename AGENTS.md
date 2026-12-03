@@ -32,7 +32,9 @@ satellite of the BayLeaf monorepo
   claimed before any `await`), when a different credential arrives, or when the
   plugin is disposed. OpenCode 2.4.3 gives the plugin no cancel signal, so a cancel
   in OpenChamber is not seen; the README says so. An approval already received is
-  returned, never dropped by the plugin.
+  returned, never dropped by the plugin: BayLeaf deleted it on delivery. If OpenCode
+  still holds that older attempt, it saves the credential; that is the user's own
+  approved key, so saving beats losing it.
 - **Logs carry fixed categories** (`describe()`), never error messages, response text,
   the key or the device code.
 - **`authorize()` never throws.** Every failure returns an authorization whose callback

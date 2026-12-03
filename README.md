@@ -57,7 +57,7 @@ deadline, and redirects are refused. There is no telemetry and no other destinat
 |---|---|---|
 | You click Sign in | `POST /auth/claim/initiate` | the label `OpenChamber` |
 | While you approve | `GET /auth/claim/poll?d=…` about every 1.5 s, up to 10 minutes | the one-time device code; the reply carries your key once |
-| Startup, sign-in, sign-out, every 10 minutes | `GET /.well-known/opencode/config` | your key, to get the curated models |
+| Startup, sign-in, and every 10 minutes while signed in | `GET /.well-known/opencode/config` | your key, to get the curated models |
 | Same times | `GET /docs/opencode/skills/…` | nothing (public files) |
 
 Two other parties take part, outside the plugin:
