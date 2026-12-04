@@ -37,6 +37,14 @@ extensions).
    under "Sign in with UCSC" click **Connect**. Your browser opens BayLeaf's approval
    page (through UCSC's login if you are not signed in yet). Check that the request
    code matches the one OpenChamber shows, then approve.
+   - **Keep Settings open until the sign-in finishes.** Closing it, or clicking outside
+     it, cancels the sign-in, and approving that code in the browser afterwards does
+     nothing (see [Known limits](#known-limits)). Click **Connect** again for a new code.
+   - **BayLeaf missing from the search right after Allow and enable?** Close Settings
+     and open it again; the provider list does not always notice the new provider at
+     first.
+   - Connect provider is also one click from the composer: the model menu has an
+     **Add new provider** entry.
 3. Pick a BayLeaf model in the composer, or just start: new sessions use BayLeaf's
    recommended model unless your own OpenCode config sets `model`.
 
