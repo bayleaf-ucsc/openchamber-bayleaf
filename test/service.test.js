@@ -3,8 +3,8 @@
 
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { quotaProviderSchemasV1 } from '@openchamber/sdk/schemas';
-import { readUsage, toWindows } from '../service/main.js';
+import { guestStatusViewSchema, quotaProviderSchemasV1 } from '@openchamber/sdk/schemas';
+import { hasKey, readUsage, statusView, toWindows } from '../service/main.js';
 
 const KEY = 'sk-bayleaf-test';
 const usageBody = {
@@ -89,4 +89,15 @@ test('the service process checks its token and speaks the quota wire', async () 
   } finally {
     child.kill();
   }
+});
+
+test('the Work Status section parses, and prompts only when no key was seen', () => {
+  for (const signedIn of [true, false]) {
+    expect(guestStatusViewSchema.safeParse(statusView(signedIn)).success).toBe(true);
+  }
+  expect(JSON.stringify(statusView(false))).toContain('Not signed in');
+  expect(JSON.stringify(statusView(true))).not.toContain('Not signed in');
+  expect(hasKey({ 'bayleaf-remote': { type: 'oauth', access: 'k' } })).toBe(true);
+  expect(hasKey({ 'bayleaf-remote': { type: 'oauth', access: '' } })).toBe(false);
+  expect(hasKey({})).toBe(false);
 });

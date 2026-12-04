@@ -68,6 +68,13 @@
         "providers": [
           "bayleaf-remote"
         ]
+      },
+      "statusSection": {
+        "source": {
+          "path": "/status",
+          "interval": 10000
+        },
+        "title": "BayLeaf"
       }
     }
   },

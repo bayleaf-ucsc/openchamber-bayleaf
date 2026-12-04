@@ -6,12 +6,18 @@
 // BayLeaf's GET /usage with that key and answers the windows OpenChamber draws on its
 // Usage page, header and Work Status.
 //
-// It keeps nothing between calls, writes no files, logs nothing, and talks only to
+// It also answers OpenChamber's Work Status section (GET /status): a sign-in prompt
+// until a usage read carries a BayLeaf key. PROTOTYPE (branch shorter-path): that state
+// is one byte in the extension's data folder, and it is stale until the next usage read.
+//
+// It keeps no key between calls, logs nothing, and talks only to
 // https://api.bayleaf.dev. The key never reaches a page: OpenChamber hands it to this
 // process over loopback, with the service token. Plain Node, no dependencies.
 
 import { timingSafeEqual } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { join } from 'node:path';
 
 const API = 'https://api.bayleaf.dev';
 const PROVIDER_ID = 'bayleaf-remote';
@@ -42,6 +48,40 @@ export function toWindows(body) {
     };
   }
   return windows;
+}
+
+// Whether the last usage.read carried a BayLeaf credential. The Work Status section shows
+// a sign-in prompt until one arrives. Kept as one byte in the extension's own data folder
+// (never the key), so a restarted service does not prompt a signed-in user.
+const stateFile = () => (process.env.OPENCHAMBER_SERVICE_DATA_DIR ? join(process.env.OPENCHAMBER_SERVICE_DATA_DIR, 'signed-in') : undefined);
+let signedIn;
+const readSignedIn = () => {
+  if (signedIn !== undefined) return signedIn;
+  try { signedIn = readFileSync(stateFile(), 'utf8') === '1'; } catch { signedIn = false; }
+  return signedIn;
+};
+const noteSignedIn = (value) => {
+  if (readSignedIn() === value) return;
+  signedIn = value;
+  try { writeFileSync(stateFile(), value ? '1' : '0'); } catch {}
+};
+export const hasKey = (credentials) => {
+  const credential = credentials?.[PROVIDER_ID];
+  const key = credential?.type === 'oauth' ? credential.access : credential?.type === 'api' ? credential.key : undefined;
+  return typeof key === 'string' && key.length > 0;
+};
+
+// The Work Status section (contributes.statusSection.source), drawn by OpenChamber.
+export function statusView(isSignedIn) {
+  if (isSignedIn) {
+    return { rows: [{ kind: 'line', id: 'account', label: 'Account', dot: 'success', value: 'Signed in' }] };
+  }
+  return {
+    rows: [
+      { kind: 'line', id: 'account', label: 'Account', dot: 'warning', value: 'Not signed in', valueTone: 'warning' },
+      { kind: 'note', id: 'how', tone: 'info', text: 'Sign in: model menu > Add new provider > BayLeaf > Connect. Keep Settings open until your browser approves.' },
+    ],
+  };
 }
 
 const failure = (error, configured = true) => ({ ok: false, configured, error, usage: null });
@@ -91,6 +131,7 @@ function serve(token, port) {
       if (!authorized(token, req.headers.authorization)) return send(res, 401, {});
       const path = new URL(req.url ?? '/', 'http://localhost').pathname;
       if (path === '/health') return send(res, 200, {});
+      if (path === '/status') return send(res, 200, statusView(readSignedIn()));
       if (path !== '/quota' || req.method !== 'POST') return send(res, 404, {});
       const chunks = [];
       let size = 0;
@@ -113,6 +154,7 @@ function serve(token, port) {
           call?.v === 1 && call.method === 'usage.read' && typeof call.requestId === 'string' &&
           credentials !== null && typeof credentials === 'object' && !Array.isArray(credentials);
         if (!wellFormed) return send(res, 400, {});
+        noteSignedIn(hasKey(credentials));
         try {
           send(res, 200, { ok: true, data: await readUsage(credentials) });
         } catch {
