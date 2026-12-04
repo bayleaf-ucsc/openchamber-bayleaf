@@ -31,7 +31,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.2.2'; // package.json's version; a test keeps them equal
+const VERSION = '0.2.3'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -373,10 +373,12 @@ const versionFinding = (latest) => {
     };
   }
   if (order < 0) {
+    // A source build compares with main, which can be ahead of the published ZIP for a
+    // few minutes while CI publishes it.
     return {
       state: 'warning',
-      finding: `Version ${VERSION}; ${latest.value} is out.`,
-      next: `Look at BayLeaf in Settings > Extensions. Installed from Git: click Update (if it does not say "Update available" yet, click Check for updates first). Shown as "ZIP": ${REINSTALL} Your sign-in is kept either way.`,
+      finding: `Version ${VERSION}; ${latest.value} is on GitHub.`,
+      next: `Look at BayLeaf in Settings > Extensions. Installed from Git: click Update when it says "Update available" (click Check for updates first if needed). Shown as "ZIP": ${REINSTALL} (The link serves the newest published release; a new version appears there a few minutes after it reaches GitHub.) Your sign-in is kept either way.`,
     };
   }
   return { state: 'ok', finding: order > 0 ? `Version ${VERSION}, a build newer than the published ${latest.value}. Fine.` : `Version ${VERSION}, the latest.` };

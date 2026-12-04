@@ -46,7 +46,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if found=$(gh release view "$tag" --json isDraft,assets 2>&1); then
             if [ "$(jq -r .isDraft <<<"$found")" = false ] \
-              && jq -e '.assets[] | select(.name == "openchamber-bayleaf.zip")' <<<"$found" >/dev/null; then
+              && jq -e '.assets[] | select(.name == "openchamber-bayleaf.zip" and .state == "uploaded")' <<<"$found" >/dev/null; then
               echo "Release $tag is published with its ZIP; nothing to do."
               echo "publish=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -57,13 +57,23 @@ jobs:
             echo "::error::Could not look up release $tag: $found"
             exit 1
           fi
-          existing=$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)
+          # The commit an existing tag names (peeled, for an annotated tag); a failed
+          # lookup stops the job (bash -e).
+          refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          existing=$(awk -v t="refs/tags/$tag^{}" '$2 == t { print $1 }' <<<"$refs")
+          [ -n "$existing" ] || existing=$(awk -v t="refs/tags/$tag" '$2 == t { print $1 }' <<<"$refs")
           if [ -n "$existing" ] && [ "$existing" != "$GITHUB_SHA" ]; then
             echo "::error::Tag $tag already points at $existing, not $GITHUB_SHA."
             exit 1
           fi
           latest=true
-          current=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if ! current=$(gh release view --json tagName --jq .tagName 2>&1); then
+            if ! grep -q "release not found" <<<"$current"; then
+              echo "::error::Could not look up the latest release: $current"
+              exit 1
+            fi
+            current=""
+          fi
           if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "${current#v}" "$version" | sort -V | tail -n1)" != "$version" ]; then
             echo "::warning::$current is newer than $tag; publishing $tag without marking it latest."
             latest=false
@@ -94,4 +104,4 @@ jobs:
             --target "$GITHUB_SHA" --title "$version" --notes-file dist/notes.md \
             --latest=${{ steps.plan.outputs.latest }}
           gh release view "v$version" --json isDraft,assets \
-            --jq 'if .isDraft or ([.assets[].name] | index("openchamber-bayleaf.zip") | not) then error("release incomplete") else "published" end'
+            --jq 'if .isDraft or ([.assets[] | select(.name == "openchamber-bayleaf.zip" and .state == "uploaded")] | length == 0) then error("release incomplete") else "published" end'

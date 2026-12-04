@@ -55,9 +55,9 @@ Settings → Providers within seconds.
 Installing from the repository URL instead,
 `https://github.com/bayleaf-ucsc/openchamber-bayleaf` (paste it in Add extension, or
 open `openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Fbayleaf-ucsc%2Fopenchamber-bayleaf`),
-makes OpenChamber check for new versions and offer them in Settings → Extensions. It
-needs Git on your computer; without it the install fails with "Could not clone that
-repository".
+makes OpenChamber check for new versions and offer them in Settings → Extensions: the
+BayLeaf card says "Update available"; open it and click **Update**. It needs Git on your
+computer; without it the install fails with "Could not clone that repository".
 
 - **Mac:** Git comes with Apple's command line developer tools. OpenChamber may already
   have asked to install them at first launch ("The 'git' command requires the command
@@ -65,6 +65,14 @@ repository".
   or run `xcode-select --install` in Terminal, then restart OpenChamber.
 - **Windows:** install [Git for Windows](https://git-scm.com/download/win) with its
   default options, then restart OpenChamber.
+
+### Switching between the ZIP and Git
+
+OpenChamber keeps one copy of BayLeaf, whichever way you installed it. Adding it from
+the other source says "Extension already installed"; click **Reinstall**, then **Allow
+and enable**, and the new copy replaces the old one. Your sign-in is kept. Moving from
+an older Git install (0.1.x) to the ZIP works the same way; OpenChamber asks you to
+approve the usage service and the panel added since.
 
 ## What runs on your computer
 
