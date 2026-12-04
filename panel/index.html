@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>BayLeaf</title>
+    <style>
+      body { margin: 0; font-family: var(--oc-font, system-ui, sans-serif); color: var(--oc-foreground, inherit); }
+      #root { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+      .head { display: flex; align-items: center; gap: 10px; }
+      .head img { width: 32px; height: 32px; border-radius: 6px; }
+      .head h1 { font-size: 1.05em; margin: 0; }
+      p { margin: 0; line-height: 1.45; }
+      .muted { opacity: 0.75; font-size: 0.92em; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="head"><img src="../assets/bayleaf.png" alt="" /><h1>BayLeaf</h1></div>
+      <p class="muted">UC Santa Cruz's situated counterplatform for generative AI.</p>
+      <div id="doctor"></div>
+      <p class="muted" id="doctor-note">
+        The doctor asks the agent in this chat to check your BayLeaf setup. Its report (no key) goes to this
+        chat's model, like any tool result.
+      </p>
+      <div id="links"></div>
+    </div>
+    <script src="./main.js"></script>
+  </body>
+</html>

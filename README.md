@@ -6,6 +6,10 @@ generative AI, without a terminal. After you approve the sign-in in your browser
 OpenChamber shows BayLeaf's curated models, starts new sessions on BayLeaf's
 recommended model and hides OpenCode Zen. It needs no restart.
 
+It also adds a **BayLeaf doctor** that checks your setup and says what to fix, a
+**BayLeaf panel** with a Run doctor button and the links you need, and your **BayLeaf
+allowances** in OpenChamber's usage display.
+
 Background and design: [bayleaf-ucsc/bayleaf#192](https://github.com/bayleaf-ucsc/bayleaf/issues/192).
 
 ## Install and sign in
@@ -16,8 +20,11 @@ extensions).
 1. Install: open
    `openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Fbayleaf-ucsc%2Fopenchamber-bayleaf`,
    or paste `https://github.com/bayleaf-ucsc/openchamber-bayleaf` into
-   Settings → Extensions. OpenChamber asks you to approve it, and says that plugin
-   code runs inside OpenCode with your full access (see below for exactly what it does).
+   Settings → Extensions. OpenChamber asks you to approve it. The dialog says that
+   plugin code runs inside OpenCode with your full access, that a small local service
+   receives the BayLeaf key OpenCode stores for this extension (to show your usage), and
+   that the panel may send a message in your chat (the Run doctor button). Below is
+   exactly what each does.
 2. Sign in: Settings → Providers → Connect provider → **BayLeaf** →
    **Sign in with UCSC**. Your browser opens BayLeaf's approval page. Check that the
    request code matches the one OpenChamber shows, then approve.
@@ -28,11 +35,19 @@ To sign out, open Settings → Providers → BayLeaf and remove the connection.
 
 ## What runs on your computer
 
-One file, [`plugin/index.js`](plugin/index.js), about 500 lines of plain JavaScript
-with no dependencies. OpenChamber hands it to the OpenCode server it runs, and
-OpenCode runs it with your user account's access, like any OpenCode plugin. The
-extension has no page, no background service and no other code. It also ships the
-BayLeaf logo ([`assets/bayleaf.png`](assets/bayleaf.png)).
+Three pieces of code, plus the BayLeaf logo ([`assets/bayleaf.png`](assets/bayleaf.png)):
+
+- [`plugin/index.js`](plugin/index.js), about 850 lines of plain JavaScript with no
+  dependencies. OpenChamber hands it to the OpenCode server it runs, and OpenCode runs
+  it with your user account's access, like any OpenCode plugin.
+- [`service/main.js`](service/main.js), about 130 lines of plain Node with no
+  dependencies: the usage service. OpenChamber starts it when it refreshes your usage
+  and stops it after ten idle minutes. It listens only on `127.0.0.1` and answers only
+  OpenChamber.
+- The panel, [`panel/index.html`](panel/index.html) with
+  [`panel/main.ts`](panel/main.ts) (bundled into `panel/main.js` with OpenChamber's
+  SDK). It runs in OpenChamber's sandboxed frame: it has no network access, cannot see
+  your key, and can only send a message to your chat and open links.
 
 While the extension is on, the plugin:
 
@@ -44,21 +59,69 @@ While the extension is on, the plugin:
   models keep prompts and completions to train or improve those models, which does
   not fit BayLeaf's zero-data-retention posture. Turn the extension off to get Zen
   back. (A provider you define yourself in OpenCode's config is yours to keep.)
+- adds the `bayleaf_doctor` tool for the agent (see [The doctor](#the-doctor)).
 
 OpenCode stores your BayLeaf key in its own credential store, the same place it
-keeps other provider logins. The plugin writes no files and keeps nothing else.
+keeps other provider logins. The plugin and the service write no files and keep
+nothing else; the plugin remembers, in memory, when it last fetched the model list and
+whether that worked, for the doctor.
 
-## What the plugin sends, and where
+## The doctor
 
-The plugin's own requests all go to `https://api.bayleaf.dev`. Each has a 10-second
-deadline, and redirects are refused. There is no telemetry and no other destination.
+Ask the agent "is my BayLeaf setup OK?", or click **Run doctor** in the BayLeaf panel
+(the leaf on the right-hand rail), which sends that request to the agent in your
+current chat. The agent calls the `bayleaf_doctor` tool, and the chat shows its answer
+as a card, one line per check, each with what to do next when something is wrong:
 
-| When | Request | Carries |
-|---|---|---|
-| You click Sign in | `POST /auth/claim/initiate` | the label `OpenChamber` |
-| While you approve | `GET /auth/claim/poll?d=…` about every 1.5 s, up to 10 minutes | the one-time device code; the reply carries your key once |
-| Startup, sign-in, and every 10 minutes while signed in | `GET /.well-known/opencode/config` | your key, to get the curated models |
-| Same times | `GET /docs/opencode/skills/…` | nothing (public files) |
+| Check | What it looks at |
+|---|---|
+| Extension | this version against the latest `version` on GitHub |
+| Sign-in | the extension's sign-in; a terminal login (`opencode auth login https://api.bayleaf.dev`) and whether its key is still there (after `opencode auth logout` it is not, though OpenCode keeps the login listed); both at once |
+| Account | whether BayLeaf accepts the key, and the account email it belongs to |
+| Models | how many BayLeaf models OpenCode offers, when the plugin last fetched the list, and whether BayLeaf curates something different now |
+| Default model | what new sessions start on, against BayLeaf's recommended model |
+| OpenCode Zen | whether Zen is hidden |
+| Skills | BayLeaf skills listed more than once |
+| Network | whether this network is on campus, so that Campus Pass would also work |
+| Usage | your allowances used today |
+
+The doctor reads OpenCode's state on your computer (the BayLeaf credentials, the list of
+integrations, models, the default model, providers and skills) and changes no settings
+and spends no allowance. A check it could not read says so, rather than passing. The
+card is the tool's output, so it also goes to the model the chat uses, like any tool
+result: it holds your account email and your allowances, never your key or a device code
+(the output is scrubbed of key-shaped text before it leaves the plugin).
+
+One effect on BayLeaf's side: any request made with your key (the doctor's, the usage
+display's, the model-list refresh, as well as chatting) marks your BayLeaf account as
+active that day. BayLeaf keeps a last-active date per account, not a log of requests,
+and retires accounts after 18 months without activity. So while OpenChamber runs signed
+in, even without chatting, your account stays active.
+
+## Usage in OpenChamber
+
+When you signed in with the extension, OpenChamber's usage display (the Usage page,
+the header and the Work Status panel) shows your BayLeaf allowances: Standard in
+dollars and Sealed in requests, per day, with when they reset. OpenChamber asks the
+extension's service for them, handing it the key OpenCode stores for this extension's
+sign-in (`bayleaf-remote`) and no other credential. The panel never sees the key.
+
+## What is sent, and where
+
+Every request has a deadline (10 seconds, 15 for usage), and redirects are refused.
+There is no telemetry. All requests go to `https://api.bayleaf.dev`, except the
+doctor's one update check on GitHub.
+
+| When | From | Request | Carries |
+|---|---|---|---|
+| You click Sign in | plugin | `POST /auth/claim/initiate` | the label `OpenChamber` |
+| While you approve | plugin | `GET /auth/claim/poll?d=…` about every 1.5 s, up to 10 minutes | the one-time device code; the reply carries your key once |
+| Startup, sign-in, and every 10 minutes while signed in | plugin | `GET /.well-known/opencode/config` | your key, to get the curated models |
+| Same times | plugin | `GET /docs/opencode/skills/…` | nothing (public files) |
+| The doctor runs | plugin | `GET /whoami`, `GET /usage`, `GET /.well-known/opencode/config` | your key (none when signed out) |
+| The doctor runs | plugin | `GET /campus-pass` | nothing; BayLeaf sees your network address, as with any request |
+| The doctor runs | plugin | `GET https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json` | nothing (GitHub sees your network address) |
+| OpenChamber refreshes usage (about every 3 minutes while it shows usage) | service | `GET /usage` | your key |
 
 Two other parties take part, outside the plugin:
 
@@ -113,10 +176,18 @@ apps. To revoke it everywhere, use your [BayLeaf dashboard](https://api.bayleaf.
   login working. If you also sign in with the extension, both feed the same
   `bayleaf-remote` provider with the same models, the extension's key is used, the
   hosted skills appear once, and Connect provider lists BayLeaf twice (the
-  extension's entry and `api.bayleaf.dev`). Keep one: remove the terminal login's
-  connection, or don't sign in with the extension.
+  extension's entry and `api.bayleaf.dev`). That is harmless. To tidy up: if you also
+  run `opencode` in a terminal, keep `api.bayleaf.dev` (the terminal uses it) and remove
+  the extension's BayLeaf connection; otherwise remove `api.bayleaf.dev`.
 - **Curated-model changes** reach you within about 10 minutes, or at once when you
   sign in again or restart OpenChamber.
+- **Usage shows only for the extension's sign-in.** OpenChamber hands an extension the
+  credentials of plain provider IDs it lists, and a terminal login is stored under
+  `https://api.bayleaf.dev`, which is not one. With only a terminal login, the usage
+  display says BayLeaf is not configured; the doctor still reports your usage, and so
+  does your [dashboard](https://api.bayleaf.dev/).
+- **Run doctor needs an open chat.** With none open, it asks you to open or start one
+  (starting a chat itself would need a broader permission).
 
 ## Development
 
@@ -124,7 +195,10 @@ apps. To revoke it everywhere, use your [BayLeaf dashboard](https://api.bayleaf.
 bun install
 bun test                      # offline tests with a fake OpenCode and a fake network
 bunx openchamber-guest-check  # the package check OpenChamber runs, also in CI
+bunx openchamber-guest-bundle panel/main.ts panel/main.js   # after editing the panel
 ```
+
+The built `panel/main.js` is committed, because installing never builds.
 
 To try a local copy, add this folder in Settings → Extensions. OpenChamber reloads it
 when files change.

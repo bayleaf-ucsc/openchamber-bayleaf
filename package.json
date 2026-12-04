@@ -1,7 +1,7 @@
 {
   "name": "openchamber-bayleaf",
-  "version": "0.1.2",
-  "description": "Sign in to BayLeaf from OpenChamber and use its curated, zero-data-retention models.",
+  "version": "0.2.0",
+  "description": "Sign in to BayLeaf from OpenChamber, use its curated zero-data-retention models, check your setup and see your usage.",
   "private": true,
   "type": "module",
   "repository": "https://github.com/bayleaf-ucsc/openchamber-bayleaf",
@@ -11,14 +11,66 @@
   },
   "openchamber": {
     "apiVersion": 1,
-    "engines": { "openchamber": ">=2.8.2" },
+    "engines": {
+      "openchamber": ">=2.8.2"
+    },
     "id": "bayleaf",
     "name": "BayLeaf",
     "icon": "leaf",
     "contributes": {
       "opencodePlugin": "plugin",
-      "providerLogos": { "bayleaf-remote": "assets/bayleaf.png" }
+      "providerLogos": {
+        "bayleaf-remote": "assets/bayleaf.png"
+      },
+      "panel": {
+        "entry": "panel/index.html"
+      },
+      "capabilities": [
+        "prompt"
+      ],
+      "tools": [
+        {
+          "match": "bayleaf_doctor",
+          "name": "BayLeaf doctor",
+          "icon": "stethoscope",
+          "subtitle": "{output.summary}",
+          "output": "card",
+          "card": {
+            "label": "{output.check}",
+            "title": "{output.finding}",
+            "status": {
+              "value": "{output.state}",
+              "tones": {
+                "ok": "success",
+                "note": "info",
+                "warning": "warning",
+                "problem": "error"
+              }
+            },
+            "fields": [
+              {
+                "label": "Next step",
+                "value": "{output.next}"
+              }
+            ]
+          }
+        }
+      ],
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "provides": [
+          "quota"
+        ]
+      },
+      "quota": {
+        "providers": [
+          "bayleaf-remote"
+        ]
+      }
     }
   },
-  "dependencies": { "@openchamber/sdk": "2.8.2" }
+  "dependencies": {
+    "@openchamber/sdk": "2.8.2"
+  }
 }

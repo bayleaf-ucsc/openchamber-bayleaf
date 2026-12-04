@@ -61,22 +61,55 @@ globalThis.clearInterval = (handle) => {
   else realClearInterval(handle);
 };
 
-function fakeContext({ credential } = {}) {
-  const state = { credential, statuses: [], reloads: 0, transforms: {} };
+// `credential` is the extension's sign-in (bayleaf-remote); `terminalCredential` a terminal
+// login's key (integration https://api.bayleaf.dev). The read APIs answer from `state`, in
+// the { location, data } shape OpenCode's domains use.
+function fakeContext({ credential, terminalCredential } = {}) {
+  const state = {
+    credential,
+    terminalCredential,
+    integrations: [],
+    models: [],
+    defaultModel: undefined,
+    providers: [],
+    skills: [],
+    statuses: [],
+    reloads: 0,
+    transforms: {},
+  };
   const queue = [];
   let wake;
+  const answer = (data) => async () => ({ location: { directory: '/x' }, data: typeof data === 'function' ? data() : data });
   const ctx = {
     integration: {
       transform: async (cb) => void (state.transforms.integration = cb),
+      list: answer(() => state.integrations),
       connection: {
-        active: async () => (state.credential ? { type: 'credential', id: 'cred_1' } : undefined),
-        resolve: async () => state.credential,
+        active: async (id) =>
+          id === 'bayleaf-remote'
+            ? state.credential
+              ? { type: 'credential', id: 'cred_1' }
+              : undefined
+            : state.terminalCredential
+              ? { type: 'credential', id: 'cred_cli' }
+              : undefined,
+        resolve: async (connection) => (connection.id === 'cred_cli' ? state.terminalCredential : state.credential),
         status: async (input) => void state.statuses.push(input.status),
       },
     },
-    provider: { transform: async (cb) => void (state.transforms.provider = cb), reload: async () => void state.reloads++ },
-    model: { transform: async (cb) => void (state.transforms.model = cb), reload: async () => {} },
-    skill: { transform: async (cb) => void (state.transforms.skill = cb), reload: async () => {} },
+    provider: {
+      transform: async (cb) => void (state.transforms.provider = cb),
+      reload: async () => void state.reloads++,
+      list: answer(() => state.providers),
+    },
+    model: {
+      transform: async (cb) => void (state.transforms.model = cb),
+      reload: async () => {},
+      list: answer(() => state.models),
+      default: answer(() => state.defaultModel),
+    },
+    skill: { transform: async (cb) => void (state.transforms.skill = cb), reload: async () => {}, list: answer(() => state.skills) },
+    tool: { transform: async (cb) => void (state.transforms.tool = cb) },
     event: {
       subscribe: ({ signal }) => ({
         async *[Symbol.asyncIterator]() {
@@ -569,5 +602,232 @@ test('a terminal login signing in or out refreshes the skill choice at once', as
   emit({ type: 'credential.updated', data: { integrationID: 'https://api.bayleaf.dev' } });
   await tick(30);
   expect(project(state).skills.length).toBe(0);
+  dispose();
+});
+
+// ---- bayleaf_doctor ----
+
+import { readFileSync } from 'node:fs';
+
+const RELEASE_PATH = '/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
+const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
+// A healthy signed-in world: BayLeaf answers, OpenCode lists what the plugin applied.
+function healthy(state) {
+  routes[RELEASE_PATH] = () => json(200, { version: PACKAGE_VERSION });
+  routes['/whoami'] = () => json(200, { credential: 'key', email: 'someone@ucsc.edu' });
+  routes['/usage'] = () =>
+    json(200, {
+      budgets: [
+        { provider: 'openrouter', unit: 'usd', status: 'available', period: 'daily', used: 0.5, limit: 5, remaining: 4.5, resets_at: '2026-12-05T00:00:00.000Z' },
+        { provider: 'sealed', unit: 'requests', status: 'available', period: 'daily', used: 0, limit: 500, remaining: 500, resets_at: '2026-12-05T00:00:00.000Z' },
+      ],
+    });
+  routes['/campus-pass'] = () => json(200, { campus_network: false, enabled: true, inference: { status: 'unavailable', reasons: ['off_campus'] } });
+  state.models = [{ providerID: 'bayleaf-remote', id: 'openrouter:a/b', name: 'A B' }];
+  state.defaultModel = { providerID: 'bayleaf-remote', id: 'openrouter:a/b', name: 'A B' };
+  state.providers = [{ id: 'bayleaf-remote' }];
+  state.skills = [{ id: 'bayleaf-hosted:bayleaf-platform', name: 'bayleaf-platform' }];
+}
+
+async function doctor(state, input = {}) {
+  let tool;
+  state.transforms.tool({ add: (registration) => (tool = registration) });
+  const result = await tool.execute(input, { signal: new AbortController().signal });
+  const report = JSON.parse(result.content);
+  const find = (check) => report.items.find((item) => item.check === check);
+  return { tool, raw: result.content, report, find };
+}
+
+test('the plugin version matches package.json', () => {
+  const source = readFileSync(new URL('../plugin/index.js', import.meta.url), 'utf8');
+  expect(/const VERSION = '([^']+)'/.exec(source)?.[1]).toBe(PACKAGE_VERSION);
+});
+
+test('doctor: registered direct (not in Code Mode), ignores stray input', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  const { tool, report } = await doctor(state, { verbose: true });
+  expect(tool.name).toBe('bayleaf_doctor');
+  expect(tool.options.codemode).toBe(false);
+  expect(tool.input.additionalProperties).toBe(true);
+  expect(report.status).toBe('ok');
+  dispose();
+});
+
+test('doctor: healthy sign-in reports every check ok, without the key', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  const { report, raw, find } = await doctor(state);
+  expect(report.summary).toBe('All good');
+  expect(report.items.map((item) => item.check)).toEqual([
+    'Extension', 'Sign-in', 'Account', 'Models', 'Default model', 'OpenCode Zen', 'Skills', 'Network', 'Usage',
+  ]);
+  expect(find('Account').finding).toContain('someone@ucsc.edu');
+  expect(find('Models').finding).toContain('1 BayLeaf model available');
+  expect(find('Usage').finding).toBe('Standard: $0.50 of $5.00 today (10% used); Sealed: 0 of 500 requests today (0% used).');
+  expect(report.items.every((item) => item.state === 'ok' && !('next' in item))).toBe(true);
+  expect(raw).not.toContain('sk-bayleaf');
+  // The key goes only to BayLeaf; GitHub gets no Authorization header.
+  const github = calls.find((call) => call.path === RELEASE_PATH);
+  expect(github.init.headers?.Authorization).toBeUndefined();
+  expect(github.init.redirect).toBe('error');
+  expect(calls.find((call) => call.path === '/whoami').init.headers.Authorization).toBe(`Bearer ${KEY}`);
+  expect(calls.find((call) => call.path === '/campus-pass').init.headers.Authorization).toBeUndefined();
+  dispose();
+});
+
+test('doctor: signed out says how to sign in and sends no key', async () => {
+  const { ctx, state } = fakeContext();
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  state.models = [];
+  const { report, find } = await doctor(state);
+  expect(report.status).toBe('problem');
+  expect(find('Sign-in').next).toContain('Sign in with UCSC');
+  expect(find('Account')).toBeUndefined();
+  expect(find('Usage')).toBeUndefined();
+  expect(find('Not checked').finding).toContain('need a sign-in');
+  expect(calls.some((call) => call.path === '/whoami' || call.path === '/usage')).toBe(false);
+  dispose();
+});
+
+test('doctor: a terminal login whose key is gone (after opencode auth logout) is named', async () => {
+  const { ctx, state } = fakeContext();
+  state.integrations = [{ id: 'https://api.bayleaf.dev', connections: [] }];
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  const { find } = await doctor(state);
+  expect(find('Sign-in').state).toBe('problem');
+  expect(find('Sign-in').finding).toContain('opencode auth logout');
+  expect(find('Sign-in').next).toContain('opencode auth login https://api.bayleaf.dev');
+  dispose();
+});
+
+test('doctor: terminal login only is fine; both logins is a warning', async () => {
+  const terminal = fakeContext({ terminalCredential: { type: 'key', key: KEY } });
+  terminal.state.integrations = [{ id: 'https://api.bayleaf.dev', connections: [{ type: 'credential', id: 'cred_cli' }] }];
+  let dispose = await plugin.setup(terminal.ctx);
+  healthy(terminal.state);
+  let result = await doctor(terminal.state);
+  expect(result.find('Sign-in').state).toBe('ok');
+  expect(result.find('Sign-in').finding).toContain('terminal login');
+  expect(result.find('Account').state).toBe('ok');
+  dispose();
+
+  const both = fakeContext({ credential: { type: 'oauth', access: KEY }, terminalCredential: { type: 'key', key: KEY } });
+  both.state.integrations = terminal.state.integrations;
+  dispose = await plugin.setup(both.ctx);
+  healthy(both.state);
+  both.state.skills.push({ id: 'remote:bayleaf-platform', name: 'bayleaf-platform' });
+  result = await doctor(both.state);
+  expect(result.find('Sign-in').state).toBe('note');
+  expect(result.find('Sign-in').next).toContain('the terminal needs it');
+  expect(result.find('Skills').finding).toContain('bayleaf-platform');
+  dispose();
+});
+
+test('doctor: a revoked key, a stale model list, a non-BayLeaf default and an update', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  routes[RELEASE_PATH] = () => json(200, { version: '99.0.0' });
+  routes['/.well-known/opencode/config'] = () => json(200, remoteConfig({ 'openrouter:a/b': { name: 'A B' }, 'openrouter:c/d': { name: 'C D' } }));
+  state.defaultModel = { providerID: 'anthropic', id: 'claude' };
+  let result = await doctor(state);
+  expect(result.find('Extension').state).toBe('warning');
+  expect(result.find('Extension').next).toContain('Settings > Extensions');
+  expect(result.find('Models').state).toBe('warning');
+  expect(result.find('Models').finding).toContain('BayLeaf now curates 2');
+  expect(result.find('Default model').state).toBe('warning');
+  expect(result.report.summary).toBe('3 to fix: Extension, Models, Default model. Then run the doctor again.');
+
+  routes['/whoami'] = () => json(401, {});
+  routes['/.well-known/opencode/config'] = () => json(401, {});
+  result = await doctor(state);
+  expect(result.find('Account').state).toBe('problem');
+  expect(result.find('Account').next).toContain('sign in again');
+  expect(result.find('Models').next).toContain('Fix the sign-in first');
+  dispose();
+});
+
+test('doctor: used-up allowance and an unreachable BayLeaf are explained', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  routes['/usage'] = () => json(200, { budgets: [{ provider: 'openrouter', unit: 'usd', status: 'available', period: 'daily', used: 5, limit: 5, resets_at: '2026-12-05T00:00:00.000Z' }] });
+  let result = await doctor(state);
+  expect(result.find('Usage').state).toBe('problem');
+  expect(result.find('Usage').next).toContain('Standard is used up until 2026-12-05 00:00 UTC.');
+  routes['/usage'] = () => json(200, { budgets: [{ provider: `evil ${KEY}`, unit: 'usd', status: 'unavailable', used: null, limit: null }] });
+  result = await doctor(state);
+  expect(result.find('Usage').state).toBe('note');
+  expect(result.find('Usage').finding).toContain('Another allowance: unknown');
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new TypeError('fetch failed');
+  };
+  try {
+    result = await doctor(state);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  expect(result.find('Account').state).toBe('warning');
+  expect(result.find('Account').finding).toContain('network error');
+  expect(result.find('Extension').state).toBe('note');
+  expect(result.find('Models').state).toBe('warning');
+  dispose();
+});
+
+test('doctor: secrets in reflected fields are redacted; a bad email is not echoed', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  routes['/whoami'] = () => json(200, { email: `${KEY}@x` }); // email-shaped: redacted
+  state.models[0].name = `Model ${KEY}`;
+  state.skills.push({ id: 'x', name: 'bayleaf-sk-abcdefghijkl' });
+  const { raw, find } = await doctor(state);
+  expect(raw).not.toContain(KEY);
+  expect(raw).not.toContain('sk-abcdefghijkl');
+  expect(find('Account').finding).toBe('The key works, for [redacted]@x.');
+  routes['/whoami'] = () => json(200, { email: 'not an email <script>' });
+  expect((await doctor(state)).find('Account').finding).toBe('The key works, for your account.');
+  dispose();
+});
+
+test('doctor: failed local reads are reported as unread, never as facts', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  const fail = async () => {
+    throw new Error('read failed');
+  };
+  ctx.provider.list = fail;
+  ctx.model.default = fail;
+  ctx.skill.list = fail;
+  const { report, find } = await doctor(state);
+  expect(find('OpenCode Zen').finding).toContain('Could not read');
+  expect(find('Default model').finding).toContain('Could not read');
+  expect(find('Skills').finding).toContain('Could not read');
+  expect(report.summary).toContain('some checks could not run');
+
+  ctx.integration.list = fail;
+  state.credential = undefined;
+  const signedOut = await doctor(state);
+  expect(signedOut.find('Sign-in').finding).toContain('Could not read your sign-in state');
+  dispose();
+});
+
+test('doctor: model drift is caught for a terminal login too', async () => {
+  const { ctx, state } = fakeContext({ terminalCredential: { type: 'key', key: KEY } });
+  state.integrations = [{ id: 'https://api.bayleaf.dev', connections: [{ type: 'credential', id: 'cred_cli' }] }];
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  routes['/.well-known/opencode/config'] = () => json(200, remoteConfig({ 'openrouter:c/d': { name: 'C D' } }));
+  const { find } = await doctor(state);
+  expect(find('Models').state).toBe('warning');
   dispose();
 });

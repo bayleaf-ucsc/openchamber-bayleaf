@@ -14,6 +14,10 @@
 //     when a refresh fails.
 //   - Skills: fetch the hosted skills the config names and embed them.
 //   - Hide OpenCode Zen (provider "opencode"), whose free models keep prompts.
+//   - The bayleaf_doctor agent tool: a read-only diagnosis of all of the above, plus
+//     the key's identity (/whoami), allowances (/usage), Campus Pass on this network
+//     (/campus-pass), and whether a newer release of this extension is on GitHub (the
+//     one request that leaves api.bayleaf.dev, made only when the doctor runs).
 //
 // Inference boundary: the provider points at api.bayleaf.dev/v1, BayLeaf's plaintext
 // lane, which forwards only to OpenRouter zero-data-retention endpoints and stores no
@@ -27,7 +31,10 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
+const VERSION = '0.2.0'; // package.json's version; a test keeps them equal
 const API = 'https://api.bayleaf.dev';
+// The doctor's update check: the root package.json OpenChamber itself compares for updates.
+const RELEASE_URL = 'https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
 const SKILLS_PATH = '/docs/opencode/skills/';
 const TERMINAL_LOGIN_ID = API; // the integration `opencode auth login https://api.bayleaf.dev` creates
 const INTEGRATION_ID = 'bayleaf-remote';
@@ -262,6 +269,135 @@ async function startClaim(signal) {
   return { claim };
 }
 
+// ---- The doctor ------------------------------------------------------------------------
+//
+// One finding per check: { check, state, finding, next? }. state is ok, note, warning or
+// problem; next is the one step that fixes a warning or problem. Findings carry no key, no
+// device code and no response text; only the account email /whoami reflects.
+
+const RANK = { ok: 0, note: 0, warning: 1, problem: 2 };
+const EMAIL = /^[^\s@"<>]{1,64}@[A-Za-z0-9.-]{1,190}$/;
+
+// Last line of defence: no key-shaped text or known secret leaves the doctor, whatever a
+// response or a local label contained.
+const redact = (text, secrets) => {
+  let out = text.replace(/sk-[A-Za-z0-9_-]{8,}/g, '[redacted]');
+  for (const secret of secrets) if (secret && secret.length >= 8) out = out.split(secret).join('[redacted]');
+  return out;
+};
+const SIGN_IN = 'In OpenChamber: Settings > Providers > Connect provider > BayLeaf > Sign in with UCSC.';
+
+// The domain read APIs answer { location, data }; older shapes answer the data itself.
+const unwrap = (result) => (result && typeof result === 'object' && 'location' in result ? result.data : result);
+const rows = (result) => {
+  const data = unwrap(result);
+  return Array.isArray(data) ? data : [];
+};
+
+const ago = (ms) => {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 90) return `${minutes} min ago`;
+  return `${Math.round(minutes / 60)} h ago`;
+};
+
+// -1, 0 or 1 for plain x.y.z versions.
+const compareVersions = (a, b) => {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  return 0;
+};
+
+async function apiJSON(path, key, signal) {
+  const headers = { Accept: 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) };
+  const response = await request(path, signal, { headers });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw httpError(response.status);
+  }
+  return response.json();
+}
+
+// The doctor's only request off api.bayleaf.dev: the published package.json on GitHub.
+async function latestRelease(signal) {
+  const response = await fetch(RELEASE_URL, {
+    redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw httpError(response.status);
+  }
+  const version = (await response.json())?.version;
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new SyntaxError('no version');
+  return version;
+}
+
+const versionFinding = (latest) => {
+  if (latest.status === 'rejected') {
+    return { state: 'note', finding: `Version ${VERSION}. Could not check GitHub for a newer one (${describe(latest.reason)}).` };
+  }
+  const order = compareVersions(VERSION, latest.value);
+  if (order < 0) {
+    return { state: 'warning', finding: `Version ${VERSION}; ${latest.value} is out.`, next: 'Update BayLeaf in Settings > Extensions.' };
+  }
+  return { state: 'ok', finding: order > 0 ? `Version ${VERSION}, a build newer than the published ${latest.value}. Fine.` : `Version ${VERSION}, the latest.` };
+};
+
+const BUDGET_NAMES = { openrouter: 'Standard', sealed: 'Sealed', vertex: 'Vertex', bedrock: 'Bedrock' };
+
+const usageFinding = (usage) => {
+  if (usage.status === 'rejected') {
+    return { state: 'note', finding: `Could not read your allowances (${describe(usage.reason)}).` };
+  }
+  const money = (n) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+  const period = { daily: ' today', weekly: ' this week', monthly: ' this month' };
+  const parts = [];
+  let state = 'ok';
+  let exhausted;
+  for (const budget of Array.isArray(usage.value?.budgets) ? usage.value.budgets : []) {
+    // Only names this file knows: a label from the response never reaches the report.
+    const name = BUDGET_NAMES[budget?.provider] ?? 'Another allowance';
+    const { used, limit } = budget ?? {};
+    if (budget?.status !== 'available' || !Number.isFinite(used) || !Number.isFinite(limit) || used < 0 || limit <= 0) {
+      parts.push(`${name}: unknown`);
+      if (state === 'ok') state = 'note';
+      continue;
+    }
+    const share = used / limit;
+    const percent = share > 0 && share < 0.01 ? '<1%' : `${Math.round(share * 100)}%`;
+    const amount = budget.unit === 'usd' ? `${money(used)} of ${money(limit)}` : `${used} of ${limit} requests`;
+    parts.push(`${name}: ${amount}${period[budget.period] ?? ''} (${percent} used)`);
+    if (used >= limit) {
+      state = 'problem';
+      const reset = Date.parse(budget.resets_at);
+      exhausted ??= `${name} is used up until ${Number.isFinite(reset) ? `${new Date(reset).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'it resets'}.`;
+    } else if ((limit - used) / limit < 0.1 && RANK[state] < RANK.warning) state = 'warning';
+  }
+  if (parts.length === 0) return { state: 'note', finding: 'BayLeaf reported no allowances.' };
+  if (state === 'note') return { state, finding: `${parts.join('; ')}. Unknown means BayLeaf could not read it right now, not that it is used up.` };
+  const finding = `${parts.join('; ')}.`;
+  if (state === 'problem') {
+    return { state, finding, next: `${exhausted} Your dashboard has the details: https://api.bayleaf.dev/` };
+  }
+  if (state === 'warning') return { state, finding, next: 'Nearly used up. See https://api.bayleaf.dev/ for details.' };
+  return { state, finding };
+};
+
+const campusFinding = (campus, signedIn) => {
+  if (campus.status === 'rejected') return { state: 'note', finding: `Could not check Campus Pass (${describe(campus.reason)}).` };
+  const { campus_network: onCampus, inference } = campus.value ?? {};
+  if (onCampus === true && inference?.status === 'available') {
+    return { state: 'ok', finding: signedIn ? 'On the campus network. Your key is used; Campus Pass (no key) would also work here.' : 'On the campus network: Campus Pass (no key) works here, but OpenChamber still needs a sign-in.' };
+  }
+  if (onCampus === true) {
+    return { state: 'note', finding: `On the campus network, but Campus Pass is ${inference?.status === 'unavailable' ? 'unavailable' : 'of unknown availability'} right now. OpenChamber uses your sign-in either way.` };
+  }
+  if (onCampus === false) return { state: 'ok', finding: signedIn ? 'Off campus: BayLeaf uses your key, as it should.' : 'Off campus: BayLeaf needs your sign-in here.' };
+  return { state: 'note', finding: 'Could not tell whether this network is on campus.' };
+};
+
 export default {
   id: 'bayleaf',
   setup: async (ctx) => {
@@ -270,7 +406,9 @@ export default {
 
     // Per-location state. The transforms below read `applied`, which a refresh replaces
     // whole, only after checking that the credential it fetched with is still current.
-    let applied = { key: undefined, config: undefined, skills: [] };
+    // configAt: when `config` was fetched. attempt: the latest fetch, { at, ok, reason? },
+    // for the doctor.
+    let applied = { key: undefined, config: undefined, skills: [], configAt: undefined, attempt: undefined };
     let reloaded = JSON.stringify([null, []]); // what OpenCode last reloaded with
     let signIn; // { controller, credentialID } of the sign-in in progress
 
@@ -309,14 +447,23 @@ export default {
     const refresh = async (reload) => {
       const before = await active();
       const sameKey = before.key && before.key === applied.key;
-      const next = { key: before.key, config: sameKey ? applied.config : undefined, skills: sameKey ? applied.skills : [] };
+      const next = {
+        key: before.key,
+        config: sameKey ? applied.config : undefined,
+        skills: sameKey ? applied.skills : [],
+        configAt: sameKey ? applied.configAt : undefined,
+        attempt: undefined,
+      };
       let status; // undefined clears a "needs sign-in" mark
       if (before.key) {
         try {
           next.config = await fetchRemoteConfig(before.key, lifetime.signal);
+          next.configAt = Date.now();
+          next.attempt = { at: next.configAt, ok: true };
         } catch (error) {
           if (lifetime.signal.aborted) return true;
           warn('config refresh failed; keeping the last good config', error);
+          next.attempt = { at: Date.now(), ok: false, reason: describe(error) };
           if (error.status === 401) status = { status: 'needs_auth' };
         }
         if (await hasTerminalLogin()) next.skills = [];
@@ -484,6 +631,206 @@ export default {
         if (names.has(skill.name) || skills.get(skill.id)) continue;
         skills.add(structuredClone(skill));
       }
+    });
+
+    // ---- bayleaf_doctor: read-only; it changes no setting and applies nothing ----
+
+    // `opencode auth login https://api.bayleaf.dev` registers a wellknown source (listed as
+    // an integration) and stores a key under it; `opencode auth logout` removes only the key.
+    const terminalLogin = async () => {
+      const result = await ctx.integration.list().catch(() => undefined);
+      if (!Array.isArray(unwrap(result))) return { unknown: true };
+      const list = rows(result);
+      if (!list.some((integration) => integration?.id === TERMINAL_LOGIN_ID)) return { registered: false };
+      const connection = await ctx.integration.connection.active(TERMINAL_LOGIN_ID).catch(() => undefined);
+      const credential = connection ? await ctx.integration.connection.resolve(connection).catch(() => undefined) : undefined;
+      const key = credential?.type === 'key' ? credential.key : credential?.type === 'oauth' ? credential.access : undefined;
+      return { registered: true, key: key || undefined };
+    };
+
+    // The keys the doctor may hold, for redact().
+    const secrets = async () => {
+      const [extension, terminal] = await Promise.all([active().catch(() => ({})), terminalLogin().catch(() => ({}))]);
+      return [extension.key, terminal.key, applied.key];
+    };
+
+    const diagnose = async (signal) => {
+      const findings = [];
+      const add = (check, { state, finding, next }) => findings.push(next ? { check, state, finding, next } : { check, state, finding });
+      // A read that failed is reported as unread, never as a fact about the setup.
+      let unread = false;
+      const [extension, terminal] = await Promise.all([
+        active().catch(() => ({ unknown: true })),
+        terminalLogin().catch(() => ({ unknown: true })),
+      ]);
+      const key = extension.key ?? terminal.key;
+      const withKey = (read) => (key ? read() : Promise.resolve(undefined));
+      const [latest, whoami, usage, campus, fresh] = await Promise.allSettled([
+        latestRelease(signal),
+        withKey(() => apiJSON('/whoami', key, signal)),
+        withKey(() => apiJSON('/usage', key, signal)),
+        apiJSON('/campus-pass', undefined, signal),
+        withKey(() => fetchRemoteConfig(key, signal)),
+      ]);
+      const FAILED = Symbol('unread');
+      const [modelList, defaultModel, providerList, skillList] = await Promise.all(
+        [ctx.model.list(), ctx.model.default(), ctx.provider.list(), ctx.skill.list()].map((read) => read.catch(() => FAILED)),
+      );
+      const cannotRead = (what) => {
+        unread = true;
+        return { state: 'note', finding: `Could not read ${what} from OpenCode.` };
+      };
+
+      add('Extension', versionFinding(latest));
+
+      if (extension.key && terminal.key) {
+        add('Sign-in', {
+          state: 'note',
+          finding: 'Signed in twice, with the extension and a terminal login (opencode auth login). Harmless: the extension\'s key is used; Connect provider just lists BayLeaf twice.',
+          next: 'Optional tidy-up in Settings > Providers: if you also run opencode in a terminal, keep api.bayleaf.dev (the terminal needs it) and remove the extension\'s BayLeaf connection; otherwise remove api.bayleaf.dev.',
+        });
+      } else if (extension.key) {
+        add('Sign-in', { state: 'ok', finding: 'Signed in with the extension.' });
+        if (terminal.registered) add('Terminal login', { state: 'note', finding: 'An old terminal login (api.bayleaf.dev) is registered without a key. Harmless: the extension\'s sign-in is used.' });
+      } else if (terminal.key) {
+        add('Sign-in', { state: 'ok', finding: 'Signed in through a terminal login (opencode auth login), not the extension.' });
+      } else if (extension.unknown || terminal.unknown) {
+        add('Sign-in', { state: 'warning', finding: 'Could not read your sign-in state from OpenCode.', next: 'Run the doctor again; if this repeats, restart OpenChamber.' });
+        unread = true;
+      } else if (terminal.registered) {
+        add('Sign-in', {
+          state: 'problem',
+          finding: 'Not signed in. A terminal login (api.bayleaf.dev) is registered but its key is gone, as after opencode auth logout.',
+          next: `${SIGN_IN} (Terminal alternative: opencode auth login https://api.bayleaf.dev)`,
+        });
+      } else {
+        add('Sign-in', { state: 'problem', finding: 'Not signed in to BayLeaf.', next: SIGN_IN });
+      }
+
+      const refused = whoami.status === 'rejected' && (whoami.reason?.status === 401 || whoami.reason?.status === 403);
+      if (key) {
+        if (whoami.status === 'fulfilled') {
+          const email = typeof whoami.value?.email === 'string' && EMAIL.test(whoami.value.email) ? whoami.value.email : 'your account';
+          add('Account', { state: 'ok', finding: `The key works, for ${email}.` });
+        } else if (refused) {
+          add('Account', {
+            state: 'problem',
+            finding: 'BayLeaf refused the saved key: it was revoked or replaced.',
+            next: extension.key
+              ? 'Remove the BayLeaf connection in Settings > Providers, then sign in again (Connect provider > BayLeaf > Sign in with UCSC).'
+              : 'In a terminal: opencode auth login https://api.bayleaf.dev',
+          });
+        } else {
+          add('Account', { state: 'warning', finding: `Could not reach BayLeaf (${describe(whoami.reason)}).`, next: 'Check your connection, and https://status.bayleaf.dev.' });
+        }
+      }
+
+      // Models: what OpenCode offers now, against what BayLeaf curates now, for either login.
+      const available = modelList === FAILED ? [] : rows(modelList).filter((model) => model?.providerID === PROVIDER_ID);
+      const curated = fresh.status === 'fulfilled' ? fresh.value : undefined;
+      if (key) {
+        const count = `${available.length} BayLeaf model${available.length === 1 ? '' : 's'} available`;
+        const fetched = extension.key && applied.configAt ? `, list fetched ${ago(Date.now() - applied.configAt)}` : '';
+        const lastFailed = extension.key && applied.attempt && !applied.attempt.ok ? ` The last refresh failed (${applied.attempt.reason}).` : '';
+        const offered = new Set(available.map((model) => model?.id));
+        const wanted = curated ? Object.keys(curated.models) : [];
+        const drift = curated && (wanted.some((id) => !offered.has(id)) || [...offered].some((id) => !curated.models[id]));
+        if (modelList === FAILED) {
+          add('Models', cannotRead('the model list'));
+        } else if (refused) {
+          add('Models', { state: 'problem', finding: `${count}; the list cannot be refreshed with the saved key.`, next: 'Fix the sign-in first (see Account).' });
+        } else if (fresh.status === 'rejected') {
+          add('Models', { state: 'warning', finding: `${count}${fetched}. BayLeaf's model list cannot be fetched right now (${describe(fresh.reason)}).`, next: 'Check https://status.bayleaf.dev; the list refreshes every 10 minutes.' });
+        } else if (available.length === 0) {
+          add('Models', { state: 'problem', finding: 'No BayLeaf models are available.', next: 'Restart OpenChamber. If they still do not show, see https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md' });
+        } else if (drift) {
+          add('Models', { state: 'warning', finding: `${count}${fetched}, but out of date: BayLeaf now curates ${wanted.length}, not the same set.${lastFailed}`, next: 'It updates within 10 minutes; to update now, restart OpenChamber.' });
+        } else {
+          add('Models', { state: 'ok', finding: `${count}${fetched}, matching BayLeaf's list.${lastFailed}` });
+        }
+
+        const current = defaultModel === FAILED ? undefined : unwrap(defaultModel);
+        const recommended = (curated ?? applied.config)?.defaultModel;
+        const name = (id) => available.find((model) => model?.id === id)?.name ?? id;
+        const currentID = current?.modelID ?? current?.id;
+        if (defaultModel === FAILED) {
+          add('Default model', cannotRead('the default model'));
+        } else if (!current) {
+          add('Default model', { state: 'warning', finding: 'No default model is set.', next: 'Pick a BayLeaf model in the composer.' });
+        } else if (current.providerID !== PROVIDER_ID) {
+          add('Default model', {
+            state: 'warning',
+            finding: `New sessions start on ${current.providerID}/${currentID}, not BayLeaf.`,
+            next: 'Pick a BayLeaf model in the composer, or remove "model" from your OpenCode config (opencode.json) so BayLeaf\'s recommendation applies.',
+          });
+        } else if (recommended && currentID !== recommended) {
+          add('Default model', { state: 'note', finding: `New sessions start on ${name(currentID)}; BayLeaf recommends ${name(recommended)}. Fine if you chose it.` });
+        } else {
+          add('Default model', { state: 'ok', finding: `New sessions start on ${name(currentID)}${recommended ? ', BayLeaf\'s recommendation' : ''}.` });
+        }
+      }
+
+      if (providerList === FAILED) {
+        add('OpenCode Zen', cannotRead('the provider list'));
+      } else if (rows(providerList).some((provider) => provider?.id === ZEN_PROVIDER_ID)) {
+        add('OpenCode Zen', { state: 'warning', finding: 'Visible: its free models keep your prompts to train or improve models.', next: 'Avoid Zen models, or remove an "opencode" provider from your OpenCode config.' });
+      } else {
+        add('OpenCode Zen', { state: 'ok', finding: 'Hidden on purpose: its free models keep prompts. Leave it hidden.' });
+      }
+
+      const hosted = new Set(applied.skills.map((skill) => skill.name));
+      const names = rows(skillList)
+        .map((skill) => skill?.name)
+        .filter((skillName) => typeof skillName === 'string' && (skillName.startsWith('bayleaf') || hosted.has(skillName)));
+      const twice = [...new Set(names.filter((skillName, i) => names.indexOf(skillName) !== i))];
+      if (skillList === FAILED) {
+        add('Skills', cannotRead('the skill list'));
+      } else if (twice.length) {
+        add('Skills', { state: 'warning', finding: `Listed more than once: ${twice.join(', ')}.`, next: 'Keep one sign-in (the extension or the terminal login), then restart OpenChamber.' });
+      } else if (names.length) {
+        add('Skills', { state: 'ok', finding: `${names.length} BayLeaf skill${names.length === 1 ? '' : 's'}, each listed once.` });
+      } else if (key) {
+        add('Skills', { state: 'note', finding: 'No BayLeaf skills loaded.' });
+      }
+
+      add('Network', campusFinding(campus, Boolean(key)));
+      if (key) add('Usage', usageFinding(usage));
+      // Say what was skipped, so a missing line never reads as a pass.
+      else add('Not checked', { state: 'note', finding: 'Account, models, default model, skills and usage: these need a sign-in.' });
+
+      const flagged = findings.filter((item) => RANK[item.state] > 0);
+      const status = flagged.reduce((worst, item) => (RANK[item.state] > RANK[worst] ? item.state : worst), 'ok');
+      const incomplete = unread ? ' Some checks could not run.' : '';
+      const summary = flagged.length
+        ? `${flagged.length} to fix: ${flagged.map((item) => item.check).join(', ')}. Then run the doctor again.${incomplete}`
+        : unread
+          ? 'Nothing to fix found, but some checks could not run.'
+          : 'All good';
+      return { status, summary, items: findings };
+    };
+
+    await ctx.tool.transform((tools) => {
+      tools.add({
+        name: 'bayleaf_doctor',
+        description:
+          'Check the BayLeaf setup in OpenChamber and say what to fix: sign-in, key, models, default model, skills, ' +
+          'campus network, usage allowances, extension version. Takes no input and changes no settings. Use it when ' +
+          'BayLeaf models are missing or failing, sign-in seems broken, or the user asks about their BayLeaf setup or usage.',
+        // Direct, not inside Code Mode: a small model calls it by name without searching first.
+        options: { codemode: false },
+        // Any input is accepted and ignored, so a stray argument never turns into an error.
+        input: { type: 'object', properties: {}, additionalProperties: true },
+        execute: async (_input, context) => {
+          const signal = context?.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
+          try {
+            return { content: redact(JSON.stringify(await diagnose(signal)), await secrets()) };
+          } catch (error) {
+            warn('doctor failed', error);
+            const item = { check: 'Doctor', state: 'problem', finding: `The doctor could not finish (${describe(error)}).`, next: 'Run it again.' };
+            return { content: JSON.stringify({ status: 'problem', summary: 'The doctor could not finish', items: [item] }) };
+          }
+        },
+      });
     });
 
     // Curated models and skills change on the server; check again every 10 minutes, as

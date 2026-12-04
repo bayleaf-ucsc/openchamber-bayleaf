@@ -12,20 +12,39 @@ satellite of the BayLeaf monorepo
 
 - `package.json`: the OpenChamber manifest (`openchamber` block). It must stay at the
   repository root: OpenChamber installs from the https Git URL and reads it there.
-- `plugin/index.js`: the OpenCode 2.4 promise-API plugin, the only code. OpenCode
-  loads it with a bare `import()`, so it **imports nothing** and uses Web APIs only.
-- `assets/bayleaf.png`: the provider logo (`providerLogos`), from the monorepo's
-  `chat/models/basic/profile.png`.
-- `test/plugin.test.js`: offline tests (`bun test`) with a fake plugin context and a
-  fake `fetch`.
+- `plugin/index.js`: the OpenCode 2.4 promise-API plugin: sign-in, config, skills,
+  Zen, and the `bayleaf_doctor` tool. OpenCode loads it with a bare `import()`, so it
+  **imports nothing** and uses Web APIs only.
+- `service/main.js`: the usage service (`service.provides: ["quota"]`), plain Node with
+  no dependencies. OpenChamber posts `usage.read` to `/quota` with the `bayleaf-remote`
+  credential; it reads BayLeaf's `GET /usage`.
+- `panel/`: the BayLeaf panel (Run doctor, links). `main.ts` is bundled into the
+  committed `main.js` with `bunx openchamber-guest-bundle panel/main.ts panel/main.js`.
+- `assets/bayleaf.png`: the provider logo (`providerLogos`) and the panel's logo, from
+  the monorepo's `chat/models/basic/profile.png`.
+- `test/plugin.test.js`, `test/service.test.js`: offline tests (`bun test`) with a fake
+  plugin context and a fake `fetch`; the service test also runs the real process and
+  checks its answers with the SDK's quota schemas.
 
 ## Invariants
 
 - **No state at module level.** OpenCode runs one plugin instance per location; keep
   all state inside `setup()`.
 - **Every request has a deadline** (`request()` adds one) and talks only to
-  `https://api.bayleaf.dev`. Do not add another destination without updating the
-  README's table.
+  `https://api.bayleaf.dev`, with one exception: the doctor's update check reads
+  `RELEASE_URL` on raw.githubusercontent.com, with no credential. Do not add another
+  destination without updating the README's table.
+- **The doctor is read-only** and its output never holds the key or a device code (a
+  test checks). It reports what the plugin and OpenCode know; it applies nothing.
+- **The doctor's output shape is a contract with `contributes.tools` in
+  `package.json`**: `{ status, summary, items: [{ check, state, finding, next? }] }`,
+  states `ok`, `note`, `warning`, `problem`. Change both together. It stays a direct
+  tool (`codemode: false`) so small models call it by name, and it accepts any input.
+- **`VERSION` in `plugin/index.js` equals `package.json`'s `version`** (a test checks);
+  raise both together.
+- **The service** listens only on `127.0.0.1`, checks the service token on every
+  request, keeps nothing, logs nothing, and never returns the key. The panel never
+  receives the key.
 - **Requests go only to validated `https://api.bayleaf.dev` URLs** (`apiURL()`), with
   `redirect: 'error'`. Skill files must sit under `/docs/opencode/skills/<name>/`.
 - **The sign-in poll is stoppable.** It stops when a new sign-in starts (the slot is
@@ -63,8 +82,9 @@ CI runs both on every push and pull request.
 ## Releasing
 
 OpenChamber detects updates by comparing the remote root `package.json` `version`
-with the installed one. Raise `version` (semver) in the same change as any code or
-manifest edit users should receive.
+with the installed one. Raise `version` (semver), and `VERSION` in the plugin, in the
+same change as any code or manifest edit users should receive. Rebuild `panel/main.js`
+if the panel changed.
 
 ## House rules
 
