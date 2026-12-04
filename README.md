@@ -17,21 +17,54 @@ Background and design: [bayleaf-ucsc/bayleaf#192](https://github.com/bayleaf-ucs
 Requires OpenChamber 2.8.2 or later (desktop or web; VS Code and the phone load no
 extensions).
 
-1. Install: open
-   `openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Fbayleaf-ucsc%2Fopenchamber-bayleaf`,
-   or paste `https://github.com/bayleaf-ucsc/openchamber-bayleaf` into
-   Settings → Extensions. OpenChamber asks you to approve it. The dialog says that
-   plugin code runs inside OpenCode with your full access, that a small local service
-   receives the BayLeaf key OpenCode stores for this extension (to show your usage), and
-   that the panel may send a message in your chat (the Run doctor button). Below is
-   exactly what each does.
-2. Sign in: Settings → Providers → Connect provider → **BayLeaf** →
-   **Sign in with UCSC**. Your browser opens BayLeaf's approval page. Check that the
-   request code matches the one OpenChamber shows, then approve.
+1. Install: in OpenChamber, open Settings → Extensions → **Add extension**, paste
+
+   ```text
+   https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/openchamber-bayleaf.zip
+   ```
+
+   and click **Add**. This needs nothing else on your computer: no Git, no terminal.
+   (The link
+   `openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Fbayleaf-ucsc%2Fopenchamber-bayleaf%2Freleases%2Flatest%2Fdownload%2Fopenchamber-bayleaf.zip`
+   opens the same dialog with the address filled in; your browser may ask to open
+   OpenChamber first, and OpenChamber may stay behind the browser window.)
+   OpenChamber then asks you to approve BayLeaf: click **Allow and enable**. The dialog
+   says that plugin code runs inside OpenCode with your full access, that a small local
+   service receives the BayLeaf key OpenCode stores for this extension (to show your
+   usage), and that the panel may send a message in your chat (the Run doctor button).
+   Below is exactly what each does.
+2. Sign in: Settings → Providers → **Connect provider**, search for **BayLeaf**, and
+   under "Sign in with UCSC" click **Connect**. Your browser opens BayLeaf's approval
+   page (through UCSC's login if you are not signed in yet). Check that the request
+   code matches the one OpenChamber shows, then approve.
 3. Pick a BayLeaf model in the composer, or just start: new sessions use BayLeaf's
    recommended model unless your own OpenCode config sets `model`.
 
 To sign out, open Settings → Providers → BayLeaf and remove the connection.
+
+### Updating
+
+OpenChamber does not offer updates for an extension installed from a ZIP. The
+[doctor](#the-doctor) tells you when a newer version is out. To update, repeat step 1
+with the same link: when OpenChamber says BayLeaf is already installed, click
+**Reinstall**, then **Allow and enable**. Your sign-in is kept, and BayLeaf is back in
+Settings → Providers within seconds.
+
+### Optional: install from Git, for automatic update offers
+
+Installing from the repository URL instead,
+`https://github.com/bayleaf-ucsc/openchamber-bayleaf` (paste it in Add extension, or
+open `openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Fbayleaf-ucsc%2Fopenchamber-bayleaf`),
+makes OpenChamber check for new versions and offer them in Settings → Extensions. It
+needs Git on your computer; without it the install fails with "Could not clone that
+repository".
+
+- **Mac:** Git comes with Apple's command line developer tools. OpenChamber may already
+  have asked to install them at first launch ("The 'git' command requires the command
+  line developer tools"); click **Install** there (a large download),
+  or run `xcode-select --install` in Terminal, then restart OpenChamber.
+- **Windows:** install [Git for Windows](https://git-scm.com/download/win) with its
+  default options, then restart OpenChamber.
 
 ## What runs on your computer
 
@@ -75,7 +108,7 @@ as a card, one line per check, each with what to do next when something is wrong
 
 | Check | What it looks at |
 |---|---|
-| Extension | this version against the latest `version` on GitHub |
+| Extension | this version against the latest `version` on GitHub, and how to update for the way you installed it |
 | Sign-in | the extension's sign-in; a terminal login (`opencode auth login https://api.bayleaf.dev`) and whether its key is still there (after `opencode auth logout` it is not, though OpenCode keeps the login listed); both at once |
 | Account | whether BayLeaf accepts the key, and the account email it belongs to |
 | Models | how many BayLeaf models OpenCode offers, when the plugin last fetched the list, and whether BayLeaf curates something different now |
@@ -203,6 +236,11 @@ The built `panel/main.js` is committed, because installing never builds.
 To try a local copy, add this folder in Settings → Extensions. OpenChamber reloads it
 when files change.
 
-To release, raise `version` in `package.json` and push to `main`. OpenChamber
-compares that version with the installed one and offers the update in
-Settings → Extensions. Append `#<tag>` to the install URL to pin a release.
+To release, raise `version` in `package.json` (and `VERSION` in the plugin) and push
+to `main`. CI runs the checks, then builds the release ZIP
+(`bun scripts/build-release.mjs`), checks the unpacked ZIP with
+`openchamber-guest-check`, and publishes it as GitHub release `v<version>` with the
+asset `openchamber-bayleaf.zip`, which the install link above always points at. For Git
+installs, OpenChamber compares the `version` on `main` with the installed one and offers
+the update in Settings → Extensions; append `#v<version>` to the Git install URL to pin
+a release.

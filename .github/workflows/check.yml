@@ -16,3 +16,53 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test
       - run: bunx openchamber-guest-check
+
+  # Publishes each new version on main as release v<version> with the asset
+  # openchamber-bayleaf.zip, so .../releases/latest/download/openchamber-bayleaf.zip
+  # always installs the newest version, with no Git on the user's computer.
+  release:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - id: version
+        run: |
+          version=$(jq -r .version package.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release v$version exists; nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.publish == 'true'
+        run: bun scripts/build-release.mjs
+      - if: steps.version.outputs.publish == 'true'
+        name: Check the unpacked ZIP as OpenChamber will see it
+        run: |
+          mkdir dist/unpacked
+          unzip -q dist/openchamber-bayleaf.zip -d dist/unpacked
+          bunx openchamber-guest-check dist/unpacked
+      - if: steps.version.outputs.publish == 'true'
+        run: |
+          version=${{ steps.version.outputs.version }}
+          cat > dist/notes.md <<EOF
+          BayLeaf for OpenChamber $version.
+
+          Install with no Git: in OpenChamber, Settings > Extensions > Add extension, paste
+          https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/openchamber-bayleaf.zip
+          and click Add, then Allow and enable. Already installed from that link? Do the same
+          and click Reinstall when asked; your sign-in is kept.
+          EOF
+          gh release create "v$version" dist/openchamber-bayleaf.zip \
+            --target "$GITHUB_SHA" --title "$version" --notes-file dist/notes.md --latest

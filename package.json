@@ -1,12 +1,13 @@
 {
   "name": "openchamber-bayleaf",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Sign in to BayLeaf from OpenChamber, use its curated zero-data-retention models, check your setup and see your usage.",
   "private": true,
   "type": "module",
   "repository": "https://github.com/bayleaf-ucsc/openchamber-bayleaf",
   "scripts": {
     "check": "openchamber-guest-check",
+    "release": "bun scripts/build-release.mjs",
     "test": "bun test"
   },
   "openchamber": {

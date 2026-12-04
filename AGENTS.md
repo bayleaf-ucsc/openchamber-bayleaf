@@ -2,7 +2,8 @@
 
 Guidance for agents working on the BayLeaf OpenChamber extension.
 
-This repository is **public** and users install it straight from `main`. It is a
+This repository is **public**. Most users install the release ZIP CI publishes for
+each version (no Git needed); some install straight from `main` with Git. It is a
 satellite of the BayLeaf monorepo
 ([bayleaf-ucsc/bayleaf](https://github.com/bayleaf-ucsc/bayleaf)); read that repo's
 `AGENTS.md` for the project frame and data posture. Origin:
@@ -11,7 +12,10 @@ satellite of the BayLeaf monorepo
 ## What is here
 
 - `package.json`: the OpenChamber manifest (`openchamber` block). It must stay at the
-  repository root: OpenChamber installs from the https Git URL and reads it there.
+  repository root and at the root of the release ZIP: OpenChamber reads it there.
+- `scripts/build-release.mjs`: builds `dist/openchamber-bayleaf.zip`, the release asset
+  (only the files that run, plus the README), stamping `CHANNEL = 'release'` into the
+  plugin. Its `FILES` list must cover everything the manifest points at (a test checks).
 - `plugin/index.js`: the OpenCode 2.4 promise-API plugin: sign-in, config, skills,
   Zen, and the `bayleaf_doctor` tool. OpenCode loads it with a bare `import()`, so it
   **imports nothing** and uses Web APIs only.
@@ -22,9 +26,10 @@ satellite of the BayLeaf monorepo
   committed `main.js` with `bunx openchamber-guest-bundle panel/main.ts panel/main.js`.
 - `assets/bayleaf.png`: the provider logo (`providerLogos`) and the panel's logo, from
   the monorepo's `chat/models/basic/profile.png`.
-- `test/plugin.test.js`, `test/service.test.js`: offline tests (`bun test`) with a fake
-  plugin context and a fake `fetch`; the service test also runs the real process and
-  checks its answers with the SDK's quota schemas.
+- `test/plugin.test.js`, `test/service.test.js`, `test/release.test.js`: offline tests
+  (`bun test`) with a fake plugin context and a fake `fetch`; the service test also runs
+  the real process and checks its answers with the SDK's quota schemas; the release test
+  builds the ZIP and checks its contents (needs `zip` and `unzip`).
 
 ## Invariants
 
@@ -42,6 +47,14 @@ satellite of the BayLeaf monorepo
   tool (`codemode: false`) so small models call it by name, and it accepts any input.
 - **`VERSION` in `plugin/index.js` equals `package.json`'s `version`** (a test checks);
   raise both together.
+- **`const CHANNEL = 'source';` appears exactly once in the plugin.** The release build
+  rewrites it to `'release'` and fails otherwise. The doctor uses it to tell a ZIP
+  install to reinstall from the release link (OpenChamber offers ZIP installs no
+  updates) and a Git install to update in Settings > Extensions.
+- **The release asset is named exactly `openchamber-bayleaf.zip`**, and every release
+  is marked latest: BayLeaf's launcher, the API dashboard and the README link to
+  `releases/latest/download/openchamber-bayleaf.zip`. It must stay under OpenChamber's
+  20 MB download limit (the build checks).
 - **The service** listens only on `127.0.0.1`, checks the service token on every
   request, keeps nothing, logs nothing, and never returns the key. The panel never
   receives the key.
@@ -81,10 +94,16 @@ CI runs both on every push and pull request.
 
 ## Releasing
 
-OpenChamber detects updates by comparing the remote root `package.json` `version`
-with the installed one. Raise `version` (semver), and `VERSION` in the plugin, in the
-same change as any code or manifest edit users should receive. Rebuild `panel/main.js`
-if the panel changed.
+Raise `version` (semver), and `VERSION` in the plugin, in the same change as any code
+or manifest edit users should receive. Rebuild `panel/main.js` if the panel changed.
+On a push to `main` whose version has no release yet, CI (after the checks) builds the
+ZIP, runs `openchamber-guest-check` on it unpacked, and publishes release `v<version>`
+with it, marked latest. Do not publish a release by hand unless CI cannot.
+
+For Git installs OpenChamber detects updates by comparing the remote root
+`package.json` `version` with the installed one. ZIP installs get no update offers;
+the doctor compares against `main`'s `version`, which equals the latest release once
+CI finishes.
 
 ## House rules
 

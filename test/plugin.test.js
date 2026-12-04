@@ -607,9 +607,13 @@ test('a terminal login signing in or out refreshes the skill choice at once', as
 
 // ---- bayleaf_doctor ----
 
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { stampRelease } from '../scripts/build-release.mjs';
 
 const RELEASE_PATH = '/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
+const RELEASE_ZIP_URL = 'https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/openchamber-bayleaf.zip';
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 // A healthy signed-in world: BayLeaf answers, OpenCode lists what the plugin applied.
@@ -738,7 +742,8 @@ test('doctor: a revoked key, a stale model list, a non-BayLeaf default and an up
   state.defaultModel = { providerID: 'anthropic', id: 'claude' };
   let result = await doctor(state);
   expect(result.find('Extension').state).toBe('warning');
-  expect(result.find('Extension').next).toContain('Settings > Extensions');
+  expect(result.find('Extension').next).toContain('Update BayLeaf in Settings > Extensions');
+  expect(result.find('Extension').next).toContain(`paste ${RELEASE_ZIP_URL} and click Add, then Reinstall`);
   expect(result.find('Models').state).toBe('warning');
   expect(result.find('Models').finding).toContain('BayLeaf now curates 2');
   expect(result.find('Default model').state).toBe('warning');
@@ -751,6 +756,35 @@ test('doctor: a revoked key, a stale model list, a non-BayLeaf default and an up
   expect(result.find('Account').next).toContain('sign in again');
   expect(result.find('Models').next).toContain('Fix the sign-in first');
   dispose();
+});
+
+test('doctor: a release (ZIP) install is told to reinstall, not to update', async () => {
+  // The copy CI publishes, with its channel stamped by scripts/build-release.mjs.
+  const dir = mkdtempSync(join(tmpdir(), 'bayleaf-release-plugin-'));
+  const file = join(dir, 'index.js');
+  writeFileSync(file, stampRelease(readFileSync(new URL('../plugin/index.js', import.meta.url), 'utf8')));
+  try {
+    const { default: released } = await import(file);
+    const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+    const dispose = await released.setup(ctx);
+    healthy(state);
+    let result = await doctor(state);
+    expect(result.find('Extension').state).toBe('ok');
+
+    routes[RELEASE_PATH] = () => json(200, { version: '99.0.0' });
+    result = await doctor(state);
+    const extension = result.find('Extension');
+    expect(extension.state).toBe('warning');
+    expect(extension.finding).toContain('99.0.0 is out');
+    expect(extension.finding).toContain('installed from a ZIP');
+    expect(extension.next).toBe(
+      `In Settings > Extensions, click Add extension, paste ${RELEASE_ZIP_URL} and click Add, then Reinstall and Allow and enable. Your sign-in is kept.`,
+    );
+    expect(extension.next).not.toContain('Update BayLeaf');
+    dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('doctor: used-up allowance and an unreachable BayLeaf are explained', async () => {

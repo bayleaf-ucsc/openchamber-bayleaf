@@ -31,10 +31,17 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.2.0'; // package.json's version; a test keeps them equal
+const VERSION = '0.2.1'; // package.json's version; a test keeps them equal
+// How this copy was installed. scripts/build-release.mjs stamps 'release' into the ZIP it
+// publishes; a Git install or a local folder keeps 'source'. OpenChamber offers updates
+// only for Git installs, so the doctor tells a release install how to reinstall.
+const CHANNEL = 'source';
 const API = 'https://api.bayleaf.dev';
-// The doctor's update check: the root package.json OpenChamber itself compares for updates.
+// The doctor's update check: the root package.json OpenChamber itself compares for Git
+// installs. CI publishes a release for every version that reaches main.
 const RELEASE_URL = 'https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
+// Always the newest release's ZIP; installs with no Git.
+const RELEASE_ZIP_URL = 'https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/openchamber-bayleaf.zip';
 const SKILLS_PATH = '/docs/opencode/skills/';
 const TERMINAL_LOGIN_ID = API; // the integration `opencode auth login https://api.bayleaf.dev` creates
 const INTEGRATION_ID = 'bayleaf-remote';
@@ -334,13 +341,27 @@ async function latestRelease(signal) {
   return version;
 }
 
+// The clicks OpenChamber 2.8.2 asks for to replace an installed copy with the latest release.
+const REINSTALL = `In Settings > Extensions, click Add extension, paste ${RELEASE_ZIP_URL} and click Add, then Reinstall and Allow and enable.`;
+
 const versionFinding = (latest) => {
   if (latest.status === 'rejected') {
     return { state: 'note', finding: `Version ${VERSION}. Could not check GitHub for a newer one (${describe(latest.reason)}).` };
   }
   const order = compareVersions(VERSION, latest.value);
+  if (order < 0 && CHANNEL === 'release') {
+    return {
+      state: 'warning',
+      finding: `Version ${VERSION}; ${latest.value} is out. OpenChamber does not update an extension installed from a ZIP, so reinstall it.`,
+      next: `${REINSTALL} Your sign-in is kept.`,
+    };
+  }
   if (order < 0) {
-    return { state: 'warning', finding: `Version ${VERSION}; ${latest.value} is out.`, next: 'Update BayLeaf in Settings > Extensions.' };
+    return {
+      state: 'warning',
+      finding: `Version ${VERSION}; ${latest.value} is out.`,
+      next: `Update BayLeaf in Settings > Extensions. If it shows "ZIP" there and offers no update, reinstall instead: ${REINSTALL}`,
+    };
   }
   return { state: 'ok', finding: order > 0 ? `Version ${VERSION}, a build newer than the published ${latest.value}. Fine.` : `Version ${VERSION}, the latest.` };
 };
