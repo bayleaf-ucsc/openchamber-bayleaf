@@ -141,9 +141,9 @@ sign-in (`bayleaf-remote`) and no other credential. The panel never sees the key
 
 ## What is sent, and where
 
-Every request has a deadline (10 seconds, 15 for usage), and redirects are refused.
-There is no telemetry. All requests go to `https://api.bayleaf.dev`, except the
-doctor's one update check on GitHub.
+Every request the plugin and the service make has a deadline (10 seconds, 15 for
+usage), and they refuse redirects. There is no telemetry. All their requests go to
+`https://api.bayleaf.dev`, except the doctor's one update check on GitHub.
 
 | When | From | Request | Carries |
 |---|---|---|---|
@@ -153,11 +153,15 @@ doctor's one update check on GitHub.
 | Same times | plugin | `GET /docs/opencode/skills/…` | nothing (public files) |
 | The doctor runs | plugin | `GET /whoami`, `GET /usage`, `GET /.well-known/opencode/config` | your key (none when signed out) |
 | The doctor runs | plugin | `GET /campus-pass` | nothing; BayLeaf sees your network address, as with any request |
-| The doctor runs | plugin | `GET https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json` | nothing (GitHub sees your network address) |
+| The doctor runs | plugin | installed from the release ZIP: `GET https://api.github.com/repos/bayleaf-ucsc/openchamber-bayleaf/releases/latest`; otherwise `GET https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json` | nothing (GitHub sees your network address) |
 | OpenChamber refreshes usage (about every 3 minutes while it shows usage) | service | `GET /usage` | your key |
 
-Two other parties take part, outside the plugin:
+Other parties take part, outside the plugin and the service:
 
+- **OpenChamber itself**, when you install or reinstall: it downloads the ZIP from
+  `github.com`, which redirects to GitHub's download host
+  (`release-assets.githubusercontent.com`). GitHub sees your network address. With the
+  optional Git route, OpenChamber's update checks also contact GitHub.
 - **Your browser**, when you approve: it opens BayLeaf's approval page, which signs
   you in through UCSC's identity provider (via CILogon) if you are not signed in yet.
 - **OpenCode itself**, when you chat with a BayLeaf model: it sends the conversation
@@ -191,6 +195,11 @@ terms. BayLeaf Sealed, the encrypted lane, is not part of this extension.
 Removing a BayLeaf connection in Settings → Providers deletes that saved key from
 OpenCode. It does not revoke the key, because the same key may work in your other
 apps. To revoke it everywhere, use your [BayLeaf dashboard](https://api.bayleaf.dev/).
+
+Removing the extension (Settings → Extensions → BayLeaf → Remove) does **not** sign you
+out: OpenCode keeps the key, and installing BayLeaf again picks it up with no new
+sign-in. Once the extension is gone, Settings → Providers no longer shows BayLeaf, so
+remove the connection there first if you want the key gone too.
 
 ## Known limits
 

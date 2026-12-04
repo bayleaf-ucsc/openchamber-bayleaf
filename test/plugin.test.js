@@ -610,15 +610,20 @@ test('a terminal login signing in or out refreshes the skill choice at once', as
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { stampRelease } from '../scripts/build-release.mjs';
+import { spawnSync } from 'node:child_process';
+import { buildRelease } from '../scripts/build-release.mjs';
 
 const RELEASE_PATH = '/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
+const LATEST_PATH = '/repos/bayleaf-ucsc/openchamber-bayleaf/releases/latest';
+const latestRelease = (version, extra = {}) =>
+  json(200, { tag_name: `v${version}`, draft: false, assets: [{ name: 'openchamber-bayleaf.zip', state: 'uploaded' }], ...extra });
 const RELEASE_ZIP_URL = 'https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/openchamber-bayleaf.zip';
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 // A healthy signed-in world: BayLeaf answers, OpenCode lists what the plugin applied.
 function healthy(state) {
   routes[RELEASE_PATH] = () => json(200, { version: PACKAGE_VERSION });
+  routes[LATEST_PATH] = () => latestRelease(PACKAGE_VERSION);
   routes['/whoami'] = () => json(200, { credential: 'key', email: 'someone@ucsc.edu' });
   routes['/usage'] = () =>
     json(200, {
@@ -742,8 +747,9 @@ test('doctor: a revoked key, a stale model list, a non-BayLeaf default and an up
   state.defaultModel = { providerID: 'anthropic', id: 'claude' };
   let result = await doctor(state);
   expect(result.find('Extension').state).toBe('warning');
-  expect(result.find('Extension').next).toContain('Update BayLeaf in Settings > Extensions');
-  expect(result.find('Extension').next).toContain(`paste ${RELEASE_ZIP_URL} and click Add, then Reinstall`);
+  expect(result.find('Extension').next).toContain('Installed from Git: click Update');
+  expect(result.find('Extension').next).toContain(`Shown as "ZIP": In Settings > Extensions, click Add extension, paste ${RELEASE_ZIP_URL} and click Add, then Reinstall`);
+  expect(calls.some((call) => call.path === LATEST_PATH)).toBe(false);
   expect(result.find('Models').state).toBe('warning');
   expect(result.find('Models').finding).toContain('BayLeaf now curates 2');
   expect(result.find('Default model').state).toBe('warning');
@@ -758,20 +764,24 @@ test('doctor: a revoked key, a stale model list, a non-BayLeaf default and an up
   dispose();
 });
 
-test('doctor: a release (ZIP) install is told to reinstall, not to update', async () => {
-  // The copy CI publishes, with its channel stamped by scripts/build-release.mjs.
+test('doctor: a release (ZIP) install checks the latest release and is told to reinstall', async () => {
+  // The plugin exactly as CI publishes it, from the built ZIP.
   const dir = mkdtempSync(join(tmpdir(), 'bayleaf-release-plugin-'));
-  const file = join(dir, 'index.js');
-  writeFileSync(file, stampRelease(readFileSync(new URL('../plugin/index.js', import.meta.url), 'utf8')));
   try {
+    const { zip } = buildRelease(join(import.meta.dir, '..'), dir);
+    const file = join(dir, 'index.js');
+    writeFileSync(file, spawnSync('unzip', ['-p', zip, 'plugin/index.js'], { encoding: 'utf8' }).stdout);
     const { default: released } = await import(file);
     const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
     const dispose = await released.setup(ctx);
     healthy(state);
+    routes[RELEASE_PATH] = () => json(200, { version: '99.0.0' }); // main is ahead: not what the link serves
     let result = await doctor(state);
     expect(result.find('Extension').state).toBe('ok');
+    expect(calls.some((call) => call.path === LATEST_PATH)).toBe(true);
+    expect(calls.some((call) => call.path === RELEASE_PATH)).toBe(false);
 
-    routes[RELEASE_PATH] = () => json(200, { version: '99.0.0' });
+    routes[LATEST_PATH] = () => latestRelease('99.0.0');
     result = await doctor(state);
     const extension = result.find('Extension');
     expect(extension.state).toBe('warning');
@@ -780,7 +790,15 @@ test('doctor: a release (ZIP) install is told to reinstall, not to update', asyn
     expect(extension.next).toBe(
       `In Settings > Extensions, click Add extension, paste ${RELEASE_ZIP_URL} and click Add, then Reinstall and Allow and enable. Your sign-in is kept.`,
     );
-    expect(extension.next).not.toContain('Update BayLeaf');
+    expect(extension.next).not.toContain('click Update');
+
+    // A draft, or a release whose ZIP is not uploaded yet, is not offered.
+    for (const extra of [{ draft: true }, { assets: [] }, { assets: [{ name: 'openchamber-bayleaf.zip', state: 'starter' }] }]) {
+      routes[LATEST_PATH] = () => latestRelease('99.0.0', extra);
+      result = await doctor(state);
+      expect(result.find('Extension').state).toBe('note');
+      expect(result.find('Extension').finding).toContain('Could not check GitHub');
+    }
     dispose();
   } finally {
     rmSync(dir, { recursive: true, force: true });

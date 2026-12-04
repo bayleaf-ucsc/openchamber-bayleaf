@@ -16,7 +16,7 @@
 //   - Hide OpenCode Zen (provider "opencode"), whose free models keep prompts.
 //   - The bayleaf_doctor agent tool: a read-only diagnosis of all of the above, plus
 //     the key's identity (/whoami), allowances (/usage), Campus Pass on this network
-//     (/campus-pass), and whether a newer release of this extension is on GitHub (the
+//     (/campus-pass), and whether a newer version of this extension is on GitHub (the
 //     one request that leaves api.bayleaf.dev, made only when the doctor runs).
 //
 // Inference boundary: the provider points at api.bayleaf.dev/v1, BayLeaf's plaintext
@@ -31,17 +31,21 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.2.1'; // package.json's version; a test keeps them equal
-// How this copy was installed. scripts/build-release.mjs stamps 'release' into the ZIP it
-// publishes; a Git install or a local folder keeps 'source'. OpenChamber offers updates
-// only for Git installs, so the doctor tells a release install how to reinstall.
+const VERSION = '0.2.2'; // package.json's version; a test keeps them equal
+// Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
+// publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
+// folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
+// tells a release build to reinstall from the link.
 const CHANNEL = 'source';
 const API = 'https://api.bayleaf.dev';
-// The doctor's update check: the root package.json OpenChamber itself compares for Git
-// installs. CI publishes a release for every version that reaches main.
-const RELEASE_URL = 'https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
+// The doctor's update check, one request per run. A source build compares with the root
+// package.json on main, as OpenChamber does for Git installs; a release build with the
+// latest published release, which is what RELEASE_ZIP_URL serves.
+const MAIN_PACKAGE_URL = 'https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json';
+const LATEST_RELEASE_URL = 'https://api.github.com/repos/bayleaf-ucsc/openchamber-bayleaf/releases/latest';
+const ZIP_NAME = 'openchamber-bayleaf.zip';
 // Always the newest release's ZIP; installs with no Git.
-const RELEASE_ZIP_URL = 'https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/openchamber-bayleaf.zip';
+const RELEASE_ZIP_URL = `https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/${ZIP_NAME}`;
 const SKILLS_PATH = '/docs/opencode/skills/';
 const TERMINAL_LOGIN_ID = API; // the integration `opencode auth login https://api.bayleaf.dev` creates
 const INTEGRATION_ID = 'bayleaf-remote';
@@ -326,9 +330,15 @@ async function apiJSON(path, key, signal) {
   return response.json();
 }
 
-// The doctor's only request off api.bayleaf.dev: the published package.json on GitHub.
+const SEMVER = /^\d+\.\d+\.\d+$/;
+
+// The doctor's only request off api.bayleaf.dev: the newest version on GitHub, for this
+// build's channel. A release counts only once its ZIP is uploaded, so the doctor never
+// suggests a reinstall the link cannot deliver yet.
 async function latestRelease(signal) {
-  const response = await fetch(RELEASE_URL, {
+  const release = CHANNEL === 'release';
+  const response = await fetch(release ? LATEST_RELEASE_URL : MAIN_PACKAGE_URL, {
+    headers: { Accept: release ? 'application/vnd.github+json' : 'application/json' },
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
   });
@@ -336,8 +346,14 @@ async function latestRelease(signal) {
     await response.body?.cancel();
     throw httpError(response.status);
   }
-  const version = (await response.json())?.version;
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new SyntaxError('no version');
+  const body = await response.json();
+  if (!release) {
+    if (typeof body?.version !== 'string' || !SEMVER.test(body.version)) throw new SyntaxError('no version');
+    return body.version;
+  }
+  const version = typeof body?.tag_name === 'string' ? body.tag_name.replace(/^v/, '') : '';
+  const zip = Array.isArray(body?.assets) && body.assets.some((asset) => asset?.name === ZIP_NAME && asset?.state === 'uploaded');
+  if (body?.draft !== false || !SEMVER.test(version) || !zip) throw new SyntaxError('no release');
   return version;
 }
 
@@ -360,7 +376,7 @@ const versionFinding = (latest) => {
     return {
       state: 'warning',
       finding: `Version ${VERSION}; ${latest.value} is out.`,
-      next: `Update BayLeaf in Settings > Extensions. If it shows "ZIP" there and offers no update, reinstall instead: ${REINSTALL}`,
+      next: `Look at BayLeaf in Settings > Extensions. Installed from Git: click Update (if it does not say "Update available" yet, click Check for updates first). Shown as "ZIP": ${REINSTALL} Your sign-in is kept either way.`,
     };
   }
   return { state: 'ok', finding: order > 0 ? `Version ${VERSION}, a build newer than the published ${latest.value}. Fine.` : `Version ${VERSION}, the latest.` };

@@ -37,8 +37,9 @@ satellite of the BayLeaf monorepo
   all state inside `setup()`.
 - **Every request has a deadline** (`request()` adds one) and talks only to
   `https://api.bayleaf.dev`, with one exception: the doctor's update check reads
-  `RELEASE_URL` on raw.githubusercontent.com, with no credential. Do not add another
-  destination without updating the README's table.
+  `MAIN_PACKAGE_URL` on raw.githubusercontent.com (source builds) or
+  `LATEST_RELEASE_URL` on api.github.com (release builds), with no credential. Do not
+  add another destination without updating the README's table.
 - **The doctor is read-only** and its output never holds the key or a device code (a
   test checks). It reports what the plugin and OpenCode know; it applies nothing.
 - **The doctor's output shape is a contract with `contributes.tools` in
@@ -98,12 +99,13 @@ Raise `version` (semver), and `VERSION` in the plugin, in the same change as any
 or manifest edit users should receive. Rebuild `panel/main.js` if the panel changed.
 On a push to `main` whose version has no release yet, CI (after the checks) builds the
 ZIP, runs `openchamber-guest-check` on it unpacked, and publishes release `v<version>`
-with it, marked latest. Do not publish a release by hand unless CI cannot.
+with it, marked latest unless a newer release already exists. Do not publish a release by hand unless CI cannot.
 
 For Git installs OpenChamber detects updates by comparing the remote root
 `package.json` `version` with the installed one. ZIP installs get no update offers;
-the doctor compares against `main`'s `version`, which equals the latest release once
-CI finishes.
+a release build's doctor compares with the latest published release that has its ZIP
+uploaded (so it never suggests a reinstall the link cannot deliver), a source build's
+with `main`'s `version`.
 
 ## House rules
 

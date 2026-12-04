@@ -17,9 +17,12 @@ test('stampRelease flips the channel once, and refuses a plugin without the line
   expect(stamped).not.toContain("const CHANNEL = 'source';");
   expect(() => stampRelease('const VERSION = 1;')).toThrow();
   expect(() => stampRelease("const CHANNEL = 'source';\nconst CHANNEL = 'source';")).toThrow();
+  // A mention in a comment is not the declaration.
+  expect(() => stampRelease("// was const CHANNEL = 'source'; once\nconst VERSION = 1;")).toThrow();
+  expect(stampRelease("// const CHANNEL = 'source';\nconst CHANNEL = 'source';\n")).toBe("// const CHANNEL = 'source';\nconst CHANNEL = 'release';\n");
 });
 
-test('the release ZIP holds every file the manifest points at, package.json at its root', () => {
+test('the release ZIP holds every file the manifest points at, package.json at its root', async () => {
   const manifest = JSON.parse(read('package.json')).openchamber.contributes;
   const pointed = [
     `${manifest.opencodePlugin}/index.js`,
@@ -27,9 +30,12 @@ test('the release ZIP holds every file the manifest points at, package.json at i
     manifest.panel.entry,
     ...Object.values(manifest.providerLogos),
   ];
+  // Local files the panel page loads, relative to panel/.
+  for (const [, ref] of read('panel/index.html').matchAll(/(?:src|href)="([^"]+)"/g)) {
+    if (/^[a-z]+:/i.test(ref) || ref.startsWith('#')) continue;
+    pointed.push(join('panel', ref).replaceAll('\\', '/'));
+  }
   for (const file of pointed) expect(FILES).toContain(file);
-  // The panel page loads its bundled script.
-  expect(read('panel/index.html')).toContain('main.js');
 
   const out = mkdtempSync(join(tmpdir(), 'bayleaf-release-'));
   try {
@@ -42,6 +48,12 @@ test('the release ZIP holds every file the manifest points at, package.json at i
     expect(plugin).toContain("const CHANNEL = 'release';");
     const pkg = JSON.parse(spawnSync('unzip', ['-p', zip, 'package.json'], { encoding: 'utf8' }).stdout);
     expect(pkg.version).toBe(JSON.parse(read('package.json')).version);
+    // The unpacked plugin loads as OpenCode loads it.
+    const unpacked = join(out, 'unpacked');
+    expect(spawnSync('unzip', ['-q', zip, '-d', unpacked]).status).toBe(0);
+    const { default: loaded } = await import(join(unpacked, 'plugin/index.js'));
+    expect(loaded.id).toBeString();
+    expect(loaded.setup).toBeFunction();
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
