@@ -747,9 +747,11 @@ test('doctor: a revoked key, a stale model list, a non-BayLeaf default and an up
   state.defaultModel = { providerID: 'anthropic', id: 'claude' };
   let result = await doctor(state);
   expect(result.find('Extension').state).toBe('warning');
-  expect(result.find('Extension').finding).toContain('99.0.0 is on GitHub');
+  expect(result.find('Extension').finding).toContain("99.0.0 is on GitHub's main branch");
   expect(result.find('Extension').next).toContain('Installed from Git: click Update when it says "Update available"');
-  expect(result.find('Extension').next).toContain(`Shown as "ZIP": In Settings > Extensions, click Add extension, paste ${RELEASE_ZIP_URL} and click Add, then Reinstall`);
+  expect(result.find('Extension').next).toContain(
+    `if that is newer than ${PACKAGE_VERSION}, in Settings > Extensions, click Add extension, paste ${RELEASE_ZIP_URL} and click Add, then Reinstall`,
+  );
   expect(calls.some((call) => call.path === LATEST_PATH)).toBe(false);
   expect(result.find('Models').state).toBe('warning');
   expect(result.find('Models').finding).toContain('BayLeaf now curates 2');

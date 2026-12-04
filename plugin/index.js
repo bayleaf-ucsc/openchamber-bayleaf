@@ -31,7 +31,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.2.3'; // package.json's version; a test keeps them equal
+const VERSION = '0.2.4'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -45,6 +45,7 @@ const MAIN_PACKAGE_URL = 'https://raw.githubusercontent.com/bayleaf-ucsc/opencha
 const LATEST_RELEASE_URL = 'https://api.github.com/repos/bayleaf-ucsc/openchamber-bayleaf/releases/latest';
 const ZIP_NAME = 'openchamber-bayleaf.zip';
 // Always the newest release's ZIP; installs with no Git.
+const RELEASES_PAGE = 'https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest';
 const RELEASE_ZIP_URL = `https://github.com/bayleaf-ucsc/openchamber-bayleaf/releases/latest/download/${ZIP_NAME}`;
 const SKILLS_PATH = '/docs/opencode/skills/';
 const TERMINAL_LOGIN_ID = API; // the integration `opencode auth login https://api.bayleaf.dev` creates
@@ -377,8 +378,8 @@ const versionFinding = (latest) => {
     // few minutes while CI publishes it.
     return {
       state: 'warning',
-      finding: `Version ${VERSION}; ${latest.value} is on GitHub.`,
-      next: `Look at BayLeaf in Settings > Extensions. Installed from Git: click Update when it says "Update available" (click Check for updates first if needed). Shown as "ZIP": ${REINSTALL} (The link serves the newest published release; a new version appears there a few minutes after it reaches GitHub.) Your sign-in is kept either way.`,
+      finding: `Version ${VERSION}; ${latest.value} is on GitHub's main branch.`,
+      next: `Look at BayLeaf in Settings > Extensions. Installed from Git: click Update when it says "Update available" (click Check for updates first if needed). Shown as "ZIP": the release link serves the newest published release, which ${RELEASES_PAGE} names; if that is newer than ${VERSION}, ${REINSTALL.replace(/^In/, 'in')} Your sign-in is kept either way.`,
     };
   }
   return { state: 'ok', finding: order > 0 ? `Version ${VERSION}, a build newer than the published ${latest.value}. Fine.` : `Version ${VERSION}, the latest.` };
