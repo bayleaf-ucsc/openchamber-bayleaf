@@ -9,7 +9,7 @@ const PROMPT = 'Run the bayleaf_doctor tool and tell me what, if anything, I nee
 const LINKS = [
   { id: 'https://api.bayleaf.dev/', title: 'API dashboard', subtitle: 'Your key, allowances and app tokens' },
   { id: 'https://status.bayleaf.dev/', title: 'Service status', subtitle: 'Is BayLeaf up right now?' },
-  { id: 'https://github.com/bayleaf-ucsc/bayleaf/blob/main/GETTING-STARTED.md', title: 'Getting started', subtitle: 'The guide to BayLeaf Chat, API and agents' },
+  { id: 'https://github.com/bayleaf-ucsc/bayleaf/blob/main/OPENCHAMBER.md', title: 'Getting started', subtitle: 'Setting up and using BayLeaf in OpenChamber' },
   { id: 'https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md', title: 'Get help', subtitle: 'Where to ask, and what to include' },
 ];
 

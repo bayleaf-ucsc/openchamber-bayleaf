@@ -15,7 +15,8 @@ Background and design: [bayleaf-ucsc/bayleaf#192](https://github.com/bayleaf-ucs
 ## Install and sign in
 
 Requires OpenChamber 2.8.2 or later (desktop or web; VS Code and the phone load no
-extensions).
+extensions). For a friendlier walkthrough with a screenshot of each step, see
+[Connecting OpenChamber to BayLeaf](https://github.com/bayleaf-ucsc/bayleaf/blob/main/OPENCHAMBER.md).
 
 1. Install: in OpenChamber, open Settings → Extensions → **Add extension**, paste
 
