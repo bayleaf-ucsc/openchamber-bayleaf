@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.2'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.3'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -403,6 +403,13 @@ const restartFinding = (installed) =>
 const TINFOIL_PACKAGE = 'opencode-tinfoil';
 const TINFOIL_MIN = '0.4.1';
 const TINFOIL_ADD = `opencode plugin add ${TINFOIL_PACKAGE}@${TINFOIL_MIN}`;
+// The oldest OpenCode the pinned opencode-tinfoil builds models for (its model API moved
+// from `route` to `api` in 2.4.5). OpenChamber bundles its own OpenCode, which can lag.
+const OPENCODE_MIN_FOR_SEALED = '2.4.5';
+const CLI_INSTALL = 'curl -fsSL https://opencode.ai/v2/install | bash';
+// x.y.z of the running OpenCode, or undefined when it reports none we can read.
+const openCodeVersion = (ctx) => /^(\d+\.\d+\.\d+)/.exec(String(ctx?.app?.version ?? ''))?.[1];
+const openCodeTooOld = (version) => Boolean(version) && compareVersions(version, OPENCODE_MIN_FOR_SEALED) < 0;
 const LIVE_PROMPT = 'Reply with exactly: SEALED-OK';
 const LIVE_TIMEOUT_MS = 60_000;
 
@@ -430,7 +437,7 @@ const tinfoilVersion = (plugin) => {
   return pinned;
 };
 
-const pluginFindings = (list) => {
+const pluginFindings = (list, hostVersion) => {
   const found = [];
   const failed = list.filter((plugin) => relevantPlugin(plugin) && plugin?.state?.status === 'failed');
   if (failed.length) {
@@ -440,7 +447,16 @@ const pluginFindings = (list) => {
       next: 'Remove that entry from "plugin" in your OpenCode config (~/.config/opencode/opencode.json), or point it at the folder the extension is installed in now, then restart OpenChamber.',
     }]);
   }
-  found.push(['Sealed transport', transportFinding(pinnedTransport(list))]);
+  const transport = pinnedTransport(list);
+  if (openCodeTooOld(hostVersion)) {
+    found.push(['Sealed transport', {
+      state: transport.version ? 'warning' : 'note',
+      finding: `BayLeaf Sealed is off: it needs OpenCode ${OPENCODE_MIN_FOR_SEALED} or later, and this OpenChamber runs OpenCode ${hostVersion}. Nothing is sent unencrypted. Standard BayLeaf works as usual.`,
+      next: 'Update OpenChamber when a version with a newer OpenCode is out (Settings > About, or openchamber.dev), then run the doctor again.',
+    }]);
+  } else {
+    found.push(['Sealed transport', transportFinding(transport)]);
+  }
   return found;
 };
 
@@ -473,7 +489,7 @@ const transportFinding = (transport) => {
     return {
       state: 'note',
       finding: 'BayLeaf Sealed is off: it needs its encryption plugin pinned in your own OpenCode config, and there is none. Standard BayLeaf works as usual.',
-      next: `Only if you want Sealed: run in a terminal ${TINFOIL_ADD}, then restart OpenChamber.`,
+      next: `Only if you want Sealed: run in a terminal ${TINFOIL_ADD} (no opencode command? install it with ${CLI_INSTALL}, then open a new terminal). OpenChamber usually picks it up within a minute; if not, use Settings > General > Restart server.`,
     };
   }
   const why = {
@@ -871,7 +887,7 @@ export default {
       // own config pins opencode-tinfoil; each model starts on SEALED_UNPINNED, which only
       // that plugin's transform replaces (see TINFOIL_PROVIDER). Left alone otherwise, so
       // a terminal Sealed login's provider keeps working.
-      if (!applied.sealed || !applied.transport.version) return;
+      if (!applied.sealed || !applied.transport.version || openCodeTooOld(openCodeVersion(ctx))) return;
       providers.update(SEALED_PROVIDER_ID, (provider) => {
         provider.name = 'BayLeaf Sealed';
         provider.integrationID = INTEGRATION_ID;
@@ -1029,6 +1045,8 @@ export default {
           const sealedFailed = applied.sealedAttempt && !applied.sealedAttempt.ok ? ` The last refresh failed (${applied.sealedAttempt.reason}).` : '';
           if (sealed.length > 0) {
             add('Sealed', { state: 'ok', finding: `${sealed.length} BayLeaf Sealed model${sealed.length === 1 ? '' : 's'} available, encrypted on this computer by ${TINFOIL_PACKAGE}@${applied.transport.version} to an attested enclave.${sealedFailed}` });
+          } else if (openCodeTooOld(openCodeVersion(ctx))) {
+            add('Sealed', { state: 'note', finding: 'No BayLeaf Sealed models: this OpenCode is too old for Sealed (see Sealed transport).' });
           } else if (!applied.transport.version) {
             add('Sealed', { state: 'note', finding: 'No BayLeaf Sealed models: Sealed needs its encryption plugin (see Sealed transport).' });
           } else {
@@ -1095,7 +1113,7 @@ export default {
       const plugins = await ctx.plugin?.list?.().catch(() => FAILED);
       if (plugins === FAILED) add('Plugins', cannotRead('the plugin list'));
       else if (plugins !== undefined) {
-        const found = pluginFindings(rows(plugins));
+        const found = pluginFindings(rows(plugins), openCodeVersion(ctx));
         for (const [check, item] of found) add(check, item);
         if (!found.some(([check]) => check === 'Plugins')) add('Plugins', { state: 'ok', finding: 'Every BayLeaf-related plugin loaded.' });
       }
@@ -1151,12 +1169,12 @@ export default {
             next: `Check the Plugins and Sealed transport lines above; run ${TINFOIL_ADD} if needed, then restart OpenChamber.`,
           };
         }
-        const local = /baseURL|no-route|not an object|construct|LoadError|does not export|opencode-tinfoil/i.test(message);
+        const local = /baseURL|endpoint|route|no-route|not an object|undefined|construct|LoadError|does not export|opencode-tinfoil/i.test(message);
         return local
           ? {
               state: 'problem',
               finding: `OpenCode could not set up the encryption for Sealed with ${TINFOIL_PACKAGE}@${applied.transport.version ?? '?'}, so nothing was sent (${message}).`,
-              next: `This OpenCode may need a newer ${TINFOIL_PACKAGE}. Run in a terminal: opencode plugin add ${TINFOIL_PACKAGE}@<newer version>, then restart OpenChamber. If that does not help, see https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md`,
+              next: `This is a version mismatch on this computer, not a BayLeaf outage (OpenCode ${openCodeVersion(ctx) ?? 'unknown'}, ${TINFOIL_PACKAGE}@${applied.transport.version ?? '?'}). Report it to the person and stop; there is nothing to fix by investigating. A newer OpenChamber or ${TINFOIL_PACKAGE} release will resolve it; see https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md`,
             }
           : { state: 'warning', finding: `The test request failed (${message}).`, next: 'Check https://status.bayleaf.dev, then try again.' };
       }

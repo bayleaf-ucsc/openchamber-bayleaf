@@ -259,7 +259,11 @@ Sealed is off until you add its encryption plugin to your own OpenCode settings,
 opencode plugin add opencode-tinfoil@0.4.1
 ```
 
-Then restart OpenChamber; the BayLeaf Sealed models appear. The extension does not ship
+The BayLeaf Sealed models appear, usually within a minute (otherwise Settings > General >
+Restart server). No `opencode` command? Install it with
+`curl -fsSL https://opencode.ai/v2/install | bash` and open a new terminal. Sealed needs
+OpenCode 2.4.5 or later; when OpenChamber bundles an older one, the extension keeps Sealed
+off and the doctor says so. The extension does not ship
 or choose that code. It marks its Sealed provider, and the plugin you pinned takes over
 its models, running its own copy of the encryption. So the version that encrypts your
 prompts is the one you chose, and it changes only when you run that command again with a

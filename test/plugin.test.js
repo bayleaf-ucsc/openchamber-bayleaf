@@ -1032,7 +1032,7 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   answer = async () => { throw new TypeError("undefined is not an object (evaluating 'o.baseURL')"); };
   const broken = await doctor(state, { sealed: true });
   expect(broken.find('Sealed test')).toMatchObject({ state: 'problem' });
-  expect(broken.find('Sealed test').next).toContain('opencode plugin add opencode-tinfoil@');
+  expect(broken.find('Sealed test').next).toContain('not a BayLeaf outage');
 
   answer = async () => { throw new Error('LoadError: file:///bayleaf-sealed-needs-pinned-opencode-tinfoil/provider.js'); };
   const unpinned = await doctor(state, { sealed: true });
@@ -1135,3 +1135,22 @@ test('catalog: unsafe model IDs are skipped', async () => {
 function plugin_setup(ctx, list) {
   return plugin.setup(withPlugins(ctx, list));
 }
+
+test('Sealed: off on an OpenCode older than 2.4.5, and the doctor says why', async () => {
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  ctx.app = { name: 'opencode', version: '2.4.4', channel: 'latest' };
+  const dispose = await plugin_setup(ctx, [tinfoilPlugin()]);
+  expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(false);
+  healthy(state);
+  state.models = state.models.filter((model) => model.providerID !== 'bayleaf-sealed-remote');
+  const { find } = await doctor(state);
+  expect(find('Sealed transport')).toMatchObject({ state: 'warning' });
+  expect(find('Sealed transport').finding).toContain('OpenCode 2.4.4');
+  dispose();
+  const newer = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  newer.ctx.app = { name: 'opencode', version: '2.4.5', channel: 'latest' };
+  const disposeNewer = await plugin_setup(newer.ctx, [tinfoilPlugin()]);
+  expect(project(newer.state).providers.has('bayleaf-sealed-remote')).toBe(true);
+  disposeNewer();
+});
