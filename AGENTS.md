@@ -39,8 +39,10 @@ satellite of the BayLeaf monorepo
 ## Invariants
 
 - **Sealed's encryption is the user's pinned `opencode-tinfoil`, never ours.** The
-  extension registers `bayleaf-sealed-remote` only while OpenCode lists an active,
-  exactly pinned `opencode-tinfoil` of at least `TINFOIL_MIN`, with provider package
+  extension registers `bayleaf-sealed-remote` only while OpenCode lists exactly one
+  active `opencode-tinfoil` whose config `target` names an exact version of at least
+  `TINFOIL_MIN` (never trust `source.version`, which a floating entry also has; local
+  checkouts count as unpinned), with provider package
   `TINFOIL_PROVIDER` and every model on `SEALED_UNPINNED` (a file URL that cannot load),
   which only that plugin's transform replaces with its own `provider.js`. Never bundle
   the transport, never let a model fall back to the bare `opencode-tinfoil/provider`

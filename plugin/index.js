@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.1'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.2'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -134,15 +134,19 @@ const request = (url, signal, init = {}) => {
 
 const httpError = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
 
+// Model IDs as BayLeaf serves them (openrouter:vendor/model, glm-5-3); anything else,
+// such as "__proto__", is skipped.
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,127}$/;
+
 // Reduce the remote config to what this plugin applies, so changes can be compared.
 // `providerID` picks the lane: PROVIDER_ID (Standard) or SEALED_PROVIDER_ID.
 function readRemoteConfig(body, providerID = PROVIDER_ID) {
   const config = body && typeof body === 'object' ? body.config : undefined;
   if (!config || typeof config !== 'object') throw new SyntaxError('no config object');
   const entries = config.provider?.[providerID]?.models;
-  const models = {};
+  const models = Object.create(null);
   for (const [id, entry] of Object.entries(entries && typeof entries === 'object' ? entries : {})) {
-    if (!entry || typeof entry !== 'object') continue;
+    if (!MODEL_ID.test(id) || !entry || typeof entry !== 'object') continue;
     const cost = entry.cost;
     const number = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined);
     models[id] = {
@@ -408,13 +412,22 @@ const pluginLabel = (plugin) =>
 // Plugin entries that concern BayLeaf: its own (by path or name) and opencode-tinfoil.
 const relevantPlugin = (plugin) => /bayleaf|opencode-tinfoil/i.test(String(pluginLabel(plugin) ?? ''));
 
-// The pinned opencode-tinfoil version of a package entry such as "opencode-tinfoil@0.3.1".
+// The exact version an opencode-tinfoil entry pins in the config, such as "0.4.1" for
+// "opencode-tinfoil@0.4.1"; 'unpinned' for a bare name, a tag or a range, or for a local
+// checkout. Read from `target` only: OpenCode's `source.version` is the version that
+// happened to install, which a floating entry also has.
 const tinfoilVersion = (plugin) => {
+  if (plugin?.source?.type === 'local') {
+    return /opencode-tinfoil/i.test(String(plugin.source.path ?? '')) ? 'unpinned' : undefined;
+  }
   if (plugin?.source?.type !== 'package') return undefined;
   const target = String(plugin.source.target ?? '');
   if (!target.startsWith(`${TINFOIL_PACKAGE}@`) && target !== TINFOIL_PACKAGE) return undefined;
-  const version = plugin.source.version ?? target.slice(TINFOIL_PACKAGE.length + 1);
-  return SEMVER.test(version) ? version : 'unpinned';
+  const pinned = /^opencode-tinfoil@(\d+\.\d+\.\d+)$/.exec(target)?.[1];
+  if (!pinned) return 'unpinned';
+  // An installed version that differs from the pin is not the pinned code.
+  if (plugin.source.version !== undefined && plugin.source.version !== pinned) return 'unpinned';
+  return pinned;
 };
 
 const pluginFindings = (list) => {
@@ -650,9 +663,10 @@ export default {
         transport: applied.transport,
       };
       // Read on every pass: a plugin added later shows up after the next restart or refresh.
-      // An empty list means OpenCode is still loading plugins: keep what plugin.updated said.
+      // An empty list means OpenCode is still loading plugins: keep what plugin.updated said
+      // (read again at commit time below, since that listener may run meanwhile).
       const plugins = await ctx.plugin?.list?.().catch(() => undefined);
-      if (plugins !== undefined && rows(plugins).length) next.transport = pinnedTransport(rows(plugins));
+      const ownTransport = plugins !== undefined && rows(plugins).length ? pinnedTransport(rows(plugins)) : undefined;
       let status; // undefined clears a "needs sign-in" mark
       if (before.key) {
         try {
@@ -689,6 +703,7 @@ export default {
       const after = await active();
       if (lifetime.signal.aborted) return true;
       if (after.key !== before.key || after.id !== before.id) return false;
+      next.transport = ownTransport ?? applied.transport;
       applied = next;
       if (before.key) await setStatus(before.connection, status);
       const state = JSON.stringify([next.config ?? null, next.skills, next.sealed ?? null, Boolean(next.transport.version)]);
@@ -1070,8 +1085,8 @@ export default {
       const integrations = await ctx.integration.list().catch(() => undefined);
       if (Array.isArray(unwrap(integrations)) && rows(integrations).some((integration) => integration?.id === `${API}/sealed`)) {
         add('Retired Sealed login', {
-          state: 'note',
-          finding: 'A terminal Sealed login (api.bayleaf.dev/sealed) is still registered. BayLeaf retired it: its settings could be changed by BayLeaf at every start. It no longer loads anything.',
+          state: 'warning',
+          finding: 'A terminal Sealed login (api.bayleaf.dev/sealed) is still registered. BayLeaf retired it because BayLeaf could change its encryption setup at every start; BayLeaf now serves it an empty configuration, but remove it.',
           next: 'Remove it in a terminal: opencode auth logout https://api.bayleaf.dev/sealed. Sealed comes from the extension with your pinned opencode-tinfoil (see Sealed transport).',
         });
       }

@@ -173,6 +173,8 @@ export function serve(token, port, fetchImpl = fetch) {
         return asked.promise.then(
           (answer) => {
             if (answer.account.state === 'refused' && held === asked.key) held = undefined;
+            // Keep no second copy of a key that is no longer held.
+            if (panel === asked && asked.key !== held) panel = { ...asked, key: undefined, at: 0 };
             send(res, 200, answer);
           },
           () => send(res, 200, { error: 'The BayLeaf panel service failed. Try again.' }),
@@ -204,6 +206,7 @@ export function serve(token, port, fetchImpl = fetch) {
           const key = keyOf(credentials);
           const data = await readUsage(credentials, fetchImpl);
           held = data.error === REFUSED ? undefined : key;
+          if (panel && panel.key !== held) panel = undefined; // no stale copy of a dropped key
           send(res, 200, { ok: true, data });
         } catch {
           send(res, 200, { ok: false, error: { message: 'The BayLeaf usage service failed. Try again.' } });

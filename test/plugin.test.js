@@ -1086,13 +1086,52 @@ test('Sealed: turns on when plugin.updated reports the pinned plugin after setup
   dispose();
 });
 
-test('doctor: a retired Sealed login still registered gets a note with the logout command', async () => {
+test('doctor: a retired Sealed login still registered gets a warning with the logout command', async () => {
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const dispose = await plugin.setup(ctx);
   healthy(state);
   state.integrations = [{ id: `${API}/sealed`, connections: [] }];
   const { find, report } = await doctor(state);
+  expect(find('Retired Sealed login')).toMatchObject({ state: 'warning' });
   expect(find('Retired Sealed login').next).toContain('opencode auth logout https://api.bayleaf.dev/sealed');
-  expect(report.status).toBe('ok');
+  expect(report.status).toBe('warning');
   dispose();
 });
+
+test('Sealed: only an exact pin in the config counts, whatever version installed', async () => {
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
+  const entry = (target, version) => ({ id: 'opencode-tinfoil', source: { type: 'package', target, version }, state: { status: 'active' } });
+  const floating = [
+    entry('opencode-tinfoil', '0.4.1'),
+    entry('opencode-tinfoil@latest', '0.4.1'),
+    entry('opencode-tinfoil@^0.4.1', '0.4.1'),
+    entry('opencode-tinfoil@0.4.1', '0.4.2'),
+    { source: { type: 'local', path: '/Users/me/opencode-tinfoil' }, state: { status: 'active' } },
+  ];
+  for (const plugin of floating) {
+    const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+    const dispose = await plugin_setup(ctx, [plugin]);
+    expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(false);
+    healthy(state);
+    const { find } = await doctor(state);
+    expect(find('Sealed transport')).toMatchObject({ state: 'warning' });
+    dispose();
+  }
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin_setup(ctx, [entry('opencode-tinfoil@0.4.1', '0.4.1')]);
+  expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(true);
+  dispose();
+});
+
+test('catalog: unsafe model IDs are skipped', async () => {
+  routes['/sealed/catalog'] = () => new Response('{"models":{"__proto__":{"name":"x"},"glm-5-3":{"name":"GLM"}},"recommended":"glm-5-3"}', { headers: { 'Content-Type': 'application/json' } });
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin_setup(ctx, [tinfoilPlugin()]);
+  const sealed = project(state).providers.get('bayleaf-sealed-remote');
+  expect([...sealed.models.keys()]).toEqual(['glm-5-3']);
+  dispose();
+});
+
+function plugin_setup(ctx, list) {
+  return plugin.setup(withPlugins(ctx, list));
+}
