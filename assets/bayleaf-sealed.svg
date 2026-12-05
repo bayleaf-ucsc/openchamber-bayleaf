@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- BayLeaf Sealed: the bay leaf, shut in a glass jar. -->
+  <rect x="6.5" y="2" width="11" height="3.2" rx="1"/>
+  <path d="M8 5.2V6.6C5.9 7.2 4.5 8.8 4.5 11V18.5A3 3 0 0 0 7.5 21.5H16.5A3 3 0 0 0 19.5 18.5V11C19.5 8.8 18.1 7.2 16 6.6V5.2"/>
+  <path d="M9 18.5C9 14.5 11.8 11.4 16 10.8C15.4 15 12.6 18.2 9 18.5Z"/>
+  <path d="M8 19.5L13.6 13.9"/>
+  <path d="M6.8 10.5V13.5" stroke-width="1.2" opacity="0.6"/>
+</svg>

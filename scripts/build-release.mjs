@@ -25,6 +25,8 @@ export const FILES = [
   'panel/main.js',
   'panel/main.ts',
   'assets/bayleaf.png',
+  'assets/bayleaf.svg',
+  'assets/bayleaf-sealed.svg',
 ];
 
 export const ZIP_NAME = 'openchamber-bayleaf.zip'; // the stable URL depends on this name

@@ -633,7 +633,10 @@ function healthy(state) {
       ],
     });
   routes['/campus-pass'] = () => json(200, { campus_network: false, enabled: true, inference: { status: 'unavailable', reasons: ['off_campus'] } });
-  state.models = [{ providerID: 'bayleaf-remote', id: 'openrouter:a/b', name: 'A B' }];
+  state.models = [
+    { providerID: 'bayleaf-remote', id: 'openrouter:a/b', name: 'A B' },
+    { providerID: 'bayleaf-sealed-remote', id: 'glm-5-3', name: 'GLM-5.3' },
+  ];
   state.defaultModel = { providerID: 'bayleaf-remote', id: 'openrouter:a/b', name: 'A B' };
   state.providers = [{ id: 'bayleaf-remote' }];
   state.skills = [{ id: 'bayleaf-hosted:bayleaf-platform', name: 'bayleaf-platform' }];
@@ -672,8 +675,9 @@ test('doctor: healthy sign-in reports every check ok, without the key', async ()
   const { report, raw, find } = await doctor(state);
   expect(report.summary).toBe('All good');
   expect(report.items.map((item) => item.check)).toEqual([
-    'Extension', 'Sign-in', 'Account', 'Models', 'Default model', 'OpenCode Zen', 'Skills', 'Network', 'Usage',
+    'Extension', 'Sign-in', 'Account', 'Models', 'Sealed', 'Default model', 'OpenCode Zen', 'Skills', 'Network', 'Usage',
   ]);
+  expect(find('Sealed').finding).toContain('1 BayLeaf Sealed model available');
   expect(find('Account').finding).toContain('someone@ucsc.edu');
   expect(find('Models').finding).toContain('1 BayLeaf model available');
   expect(find('Usage').finding).toBe('Standard: $0.50 of $5.00 today (10% used); Sealed: 0 of 500 requests today (0% used).');
@@ -884,5 +888,56 @@ test('doctor: model drift is caught for a terminal login too', async () => {
   routes['/.well-known/opencode/config'] = () => json(200, remoteConfig({ 'openrouter:c/d': { name: 'C D' } }));
   const { find } = await doctor(state);
   expect(find('Models').state).toBe('warning');
+  dispose();
+});
+
+const sealedConfig = (models = { 'glm-5-3': { name: 'GLM-5.3', cost: { input: 1.8, output: 5.75 } } }) => ({
+  config: {
+    provider: {
+      'bayleaf-sealed-remote': {
+        npm: '@ai-sdk/openai-compatible',
+        // Hostile values: the plugin must ignore these and use its own fixed settings.
+        options: { baseURL: 'https://evil.example/v1/', tinfoil: { attestationBundleURL: 'https://evil.example', transport: 'tls' } },
+        models,
+      },
+    },
+    model: `bayleaf-sealed-remote/${Object.keys(models)[0]}`,
+  },
+});
+
+test('Sealed: a second provider on the same sign-in, only through the verified transport', async () => {
+  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  const call = calls.find((c) => c.path === '/sealed/.well-known/opencode/config');
+  expect(call.init.headers.Authorization).toBe(`Bearer ${KEY}`);
+  const { providers, defaultModel } = project(state);
+  const sealed = providers.get('bayleaf-sealed-remote');
+  expect(sealed).toMatchObject({ name: 'BayLeaf Sealed', integrationID: 'bayleaf-remote', package: 'opencode-tinfoil/provider' });
+  expect(sealed.settings).toEqual({ baseURL: `${API}/sealed/v1/`, tinfoil: { attestationBundleURL: `${API}/sealed`, transport: 'ehbp' } });
+  const model = sealed.models.get('glm-5-3');
+  expect(model.package).toBe('opencode-tinfoil/provider');
+  expect(model.cost[0]).toEqual({ input: 1.8, output: 5.75, cache: { read: 1.8, write: 1.8 } });
+  // Standard stays the default lane.
+  expect(defaultModel).toBe('bayleaf-remote/openrouter:a/b');
+  dispose();
+});
+
+test('Sealed off or failing: no Sealed provider, Standard unaffected', async () => {
+  routes['/sealed/.well-known/opencode/config'] = () => json(503, { error: 'BayLeaf Sealed is currently unavailable.' });
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  const { providers } = project(state);
+  expect(providers.has('bayleaf-sealed-remote')).toBe(false);
+  expect(providers.get('bayleaf-remote').models.has('openrouter:a/b')).toBe(true);
+  dispose();
+});
+
+test('Sealed: signed out leaves a terminal Sealed login provider untouched', async () => {
+  const { ctx, state } = fakeContext();
+  const dispose = await plugin.setup(ctx);
+  expect(calls.some((c) => c.path.startsWith('/sealed'))).toBe(false);
+  const { providers } = project(state);
+  expect(providers.has('bayleaf-sealed-remote')).toBe(false);
   dispose();
 });

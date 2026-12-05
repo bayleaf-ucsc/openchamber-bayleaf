@@ -1,4 +1,5 @@
-// BayLeaf usage for OpenChamber's usage display (bayleaf-ucsc/bayleaf#192).
+// BayLeaf usage for OpenChamber's usage display, and the live BayLeaf panel
+// (bayleaf-ucsc/bayleaf#192).
 //
 // An OpenChamber extension service with provides: ["quota"]. OpenChamber starts it on
 // demand and posts usage.read to /quota with the credential OpenCode stores for the
@@ -6,14 +7,23 @@
 // BayLeaf's GET /usage with that key and answers the windows OpenChamber draws on its
 // Usage page, header and Work Status.
 //
-// It keeps nothing between calls, writes no files, logs nothing, and talks only to
-// https://api.bayleaf.dev. The key never reaches a page: OpenChamber hands it to this
-// process over loopback, with the service token. Plain Node, no dependencies.
+// The panel asks GET /panel. It reuses the key the last usage read handed over, held in
+// this process's memory only: never written, dropped when BayLeaf refuses it or the
+// usage read arrives without it, and gone when OpenChamber stops the idle service. So
+// the panel sees the account only after OpenChamber has read usage once. The key itself
+// never reaches the panel.
+//
+// It writes no files, logs nothing, and talks only to https://api.bayleaf.dev, plus
+// BayLeaf's public status page (STATUS_URL), keyless. Plain Node, no dependencies.
 
 import { timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 
 const API = 'https://api.bayleaf.dev';
+// UptimeRobot's public JSON behind https://status.bayleaf.dev. Undocumented, so read
+// defensively: anything unexpected becomes "unknown", never an error.
+const STATUS_URL = 'https://stats.uptimerobot.com/api/getMonitorList/tJ1Qkm7L0R';
+const PANEL_CACHE_MS = 60_000;
 const PROVIDER_ID = 'bayleaf-remote';
 const REQUEST_TIMEOUT_MS = 15_000; // OpenChamber waits 20 s for the whole call
 const MAX_BODY_BYTES = 64 * 1024;
@@ -45,12 +55,19 @@ export function toWindows(body) {
 }
 
 const failure = (error, configured = true) => ({ ok: false, configured, error, usage: null });
+export const REFUSED = 'BayLeaf refused the saved key. Sign in again in Settings > Providers.';
+
+// The BayLeaf key in a usage.read's credentials, or undefined.
+export function keyOf(credentials) {
+  const credential = credentials?.[PROVIDER_ID];
+  const key = credential?.type === 'oauth' ? credential.access : credential?.type === 'api' ? credential.key : undefined;
+  return typeof key === 'string' && key ? key : undefined;
+}
 
 // One usage.read: the `data` of OpenChamber's { ok: true, data } envelope.
 export async function readUsage(credentials, fetchImpl = fetch) {
-  const credential = credentials?.[PROVIDER_ID];
-  const key = credential?.type === 'oauth' ? credential.access : credential?.type === 'api' ? credential.key : undefined;
-  if (typeof key !== 'string' || !key) return failure('Not signed in to BayLeaf', false);
+  const key = keyOf(credentials);
+  if (!key) return failure('Not signed in to BayLeaf', false);
   let response;
   try {
     response = await fetchImpl(`${API}/usage`, {
@@ -63,7 +80,7 @@ export async function readUsage(credentials, fetchImpl = fetch) {
   }
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel();
-    return failure('BayLeaf refused the saved key. Sign in again in Settings > Providers.');
+    return failure(REFUSED);
   }
   if (!response.ok) {
     await response.body?.cancel();
@@ -75,6 +92,58 @@ export async function readUsage(credentials, fetchImpl = fetch) {
   return { ok: true, configured: true, usage: { windows } };
 }
 
+// One GET with a deadline and no redirects; resolves to parsed JSON or throws { status }.
+async function getJSON(url, key, fetchImpl) {
+  const headers = { Accept: 'application/json' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const response = await fetchImpl(url, { headers, redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw Object.assign(new Error('http'), { status: response.status });
+  }
+  return response.json();
+}
+
+const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+const bounded = (text, max = 120) => (typeof text === 'string' ? text.slice(0, max) : '');
+
+// BayLeaf's status page counts, and the names of monitors that are not up.
+export function toStatus(body) {
+  const counts = body?.statistics?.counts;
+  if (!Number.isInteger(counts?.up) || !Number.isInteger(counts?.total) || counts.total <= 0) return { state: 'unknown' };
+  const monitors = Array.isArray(body?.psp?.monitors) ? body.psp.monitors : [];
+  const down = monitors.filter((m) => m?.statusClass && m.statusClass !== 'success').map((m) => bounded(m.name)).filter(Boolean).slice(0, 10);
+  return { state: counts.up === counts.total ? 'up' : 'degraded', up: counts.up, total: counts.total, down };
+}
+
+// What the panel shows. `key` is the one the last usage read handed over, or undefined.
+// Every part fails on its own: a missing part says why, the rest still shows.
+export async function readPanel(key, fetchImpl = fetch) {
+  const [whoami, usage, campus, status] = await Promise.allSettled([
+    key ? getJSON(`${API}/whoami`, key, fetchImpl) : Promise.reject({ status: 0 }),
+    key ? getJSON(`${API}/usage`, key, fetchImpl) : Promise.reject({ status: 0 }),
+    getJSON(`${API}/campus-pass`, undefined, fetchImpl),
+    getJSON(STATUS_URL, undefined, fetchImpl),
+  ]);
+  const refused = [whoami, usage].some((r) => r.status === 'rejected' && (r.reason?.status === 401 || r.reason?.status === 403));
+  let account;
+  if (!key) account = { state: 'waiting' };
+  else if (refused) account = { state: 'refused' };
+  else if (whoami.status === 'fulfilled' && EMAIL.test(whoami.value?.email ?? '')) account = { state: 'ok', email: whoami.value.email };
+  else account = { state: 'unreachable' };
+  const allowances = usage.status === 'fulfilled'
+    ? Object.entries(toWindows(usage.value)).map(([name, w]) => ({ name, usedPercent: w.usedPercent, label: w.valueLabel, resetAt: w.resetAt }))
+    : null;
+  const onCampus = campus.status === 'fulfilled' ? campus.value?.campus_network : undefined;
+  return {
+    account,
+    allowances,
+    network: onCampus === true ? 'campus' : onCampus === false ? 'off-campus' : 'unknown',
+    status: status.status === 'fulfilled' ? toStatus(status.value) : { state: 'unknown' },
+    checkedAt: Date.now(),
+  };
+}
+
 const authorized = (token, header) => {
   if (!token || typeof header !== 'string') return false;
   const expected = Buffer.from(`Bearer ${token}`);
@@ -82,15 +151,33 @@ const authorized = (token, header) => {
   return given.length === expected.length && timingSafeEqual(given, expected);
 };
 
-function serve(token, port) {
+export function serve(token, port, fetchImpl = fetch) {
+  // The key from the last usage read, in memory only (see the top of this file).
+  let held;
+  let panel; // { key, at, promise }: one answer a minute, shared by concurrent asks
   const send = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   };
-  http
+  return http
     .createServer((req, res) => {
       if (!authorized(token, req.headers.authorization)) return send(res, 401, {});
-      const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const path = url.pathname;
       if (path === '/health') return send(res, 200, {});
+      if (path === '/panel' && req.method === 'GET') {
+        const fresh = url.searchParams.get('fresh') === '1';
+        if (fresh || !panel || panel.key !== held || Date.now() - panel.at > PANEL_CACHE_MS) {
+          panel = { key: held, at: Date.now(), promise: readPanel(held, fetchImpl) };
+        }
+        const asked = panel;
+        return asked.promise.then(
+          (answer) => {
+            if (answer.account.state === 'refused' && held === asked.key) held = undefined;
+            send(res, 200, answer);
+          },
+          () => send(res, 200, { error: 'The BayLeaf panel service failed. Try again.' }),
+        );
+      }
       if (path !== '/quota' || req.method !== 'POST') return send(res, 404, {});
       const chunks = [];
       let size = 0;
@@ -114,7 +201,10 @@ function serve(token, port) {
           credentials !== null && typeof credentials === 'object' && !Array.isArray(credentials);
         if (!wellFormed) return send(res, 400, {});
         try {
-          send(res, 200, { ok: true, data: await readUsage(credentials) });
+          const key = keyOf(credentials);
+          const data = await readUsage(credentials, fetchImpl);
+          held = data.error === REFUSED ? undefined : key;
+          send(res, 200, { ok: true, data });
         } catch {
           send(res, 200, { ok: false, error: { message: 'The BayLeaf usage service failed. Try again.' } });
         }

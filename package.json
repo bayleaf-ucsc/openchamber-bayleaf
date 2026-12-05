@@ -1,6 +1,6 @@
 {
   "name": "openchamber-bayleaf",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "description": "Sign in to BayLeaf from OpenChamber, use its curated zero-data-retention models, check your setup and see your usage.",
   "private": true,
   "type": "module",
@@ -17,11 +17,12 @@
     },
     "id": "bayleaf",
     "name": "BayLeaf",
-    "icon": "leaf",
+    "icon": "assets/bayleaf.svg",
     "contributes": {
       "opencodePlugin": "plugin",
       "providerLogos": {
-        "bayleaf-remote": "assets/bayleaf.png"
+        "bayleaf-remote": "assets/bayleaf.svg",
+        "bayleaf-sealed-remote": "assets/bayleaf-sealed.svg"
       },
       "panel": {
         "entry": "panel/index.html"

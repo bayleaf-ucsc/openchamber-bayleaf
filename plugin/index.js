@@ -12,6 +12,10 @@
 //   - Config: with that key, GET /.well-known/opencode/config, then apply its provider
 //     models and default model. Refreshed every 10 minutes; the last good copy is kept
 //     when a refresh fails.
+//   - Sealed: with the same key, GET /sealed/.well-known/opencode/config, and register its
+//     models as a second provider, "bayleaf-sealed-remote", that only opencode-tinfoil's
+//     verified transport can run (see SEALED_PACKAGE). Optional: if it fails, Standard
+//     still works.
 //   - Skills: fetch the hosted skills the config names and embed them.
 //   - Hide OpenCode Zen (provider "opencode"), whose free models keep prompts.
 //   - The bayleaf_doctor agent tool: a read-only diagnosis of all of the above, plus
@@ -19,9 +23,11 @@
 //     (/campus-pass), and whether a newer version of this extension is on GitHub (the
 //     one request that leaves api.bayleaf.dev, made only when the doctor runs).
 //
-// Inference boundary: the provider points at api.bayleaf.dev/v1, BayLeaf's plaintext
-// lane, which forwards only to OpenRouter zero-data-retention endpoints and stores no
-// prompt or completion content. This file never logs the key, the device code or the
+// Inference boundary: the "bayleaf-remote" provider points at api.bayleaf.dev/v1, BayLeaf's
+// plaintext lane, which forwards only to OpenRouter zero-data-retention endpoints and
+// stores no prompt or completion content. The "bayleaf-sealed-remote" provider points at
+// api.bayleaf.dev/sealed/v1, a relay that carries request bodies encrypted on this machine
+// to an attested Tinfoil enclave, so BayLeaf cannot read them. This file never logs the key, the device code or the
 // text of a response.
 //
 // OpenCode runs one plugin instance per location (project directory), so every piece of
@@ -31,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.2.5'; // package.json's version; a test keeps them equal
+const VERSION = '0.3.0'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -53,6 +59,21 @@ const INTEGRATION_ID = 'bayleaf-remote';
 const PROVIDER_ID = 'bayleaf-remote';
 const METHOD_ID = 'browser';
 const ZEN_PROVIDER_ID = 'opencode';
+const SEALED_PROVIDER_ID = 'bayleaf-sealed-remote';
+const SEALED_CONFIG_PATH = '/sealed/.well-known/opencode/config';
+// The provider package that encrypts each request to the enclave after verifying its
+// attestation. OpenCode refuses a request whose package fails to load or construct
+// (provider.no-route): it never falls back to a plaintext provider, so a broken install
+// sends nothing. Trade-off, chosen deliberately: OpenCode's loader drops any version in
+// this string, so it installs opencode-tinfoil's npm `latest` on first use and keeps
+// that copy (~/.cache/opencode/npm/opencode-tinfoil@latest/) until the cache is cleared.
+// BayLeaf's own login config pins the plugin exactly instead; this is not pinned.
+const SEALED_PACKAGE = 'opencode-tinfoil/provider';
+// Fixed here, never taken from the response: where the relay and its attestation live.
+const SEALED_SETTINGS = {
+  baseURL: `${API}/sealed/v1/`,
+  tinfoil: { attestationBundleURL: `${API}/sealed`, transport: 'ehbp' },
+};
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const REFRESH_INTERVAL_MS = 10 * 60_000;
@@ -109,10 +130,11 @@ const request = (url, signal, init = {}) => {
 const httpError = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
 
 // Reduce the remote config to what this plugin applies, so changes can be compared.
-function readRemoteConfig(body) {
+// `providerID` picks the lane: PROVIDER_ID (Standard) or SEALED_PROVIDER_ID.
+function readRemoteConfig(body, providerID = PROVIDER_ID) {
   const config = body && typeof body === 'object' ? body.config : undefined;
   if (!config || typeof config !== 'object') throw new SyntaxError('no config object');
-  const entries = config.provider?.[PROVIDER_ID]?.models;
+  const entries = config.provider?.[providerID]?.models;
   const models = {};
   for (const [id, entry] of Object.entries(entries && typeof entries === 'object' ? entries : {})) {
     if (!entry || typeof entry !== 'object') continue;
@@ -147,6 +169,15 @@ async function fetchRemoteConfig(key, signal) {
   });
   if (!response.ok) throw httpError(response.status);
   return readRemoteConfig(await response.json());
+}
+
+// Sealed's models only: its relay, attestation and transport are fixed (SEALED_SETTINGS).
+async function fetchSealedModels(key, signal) {
+  const response = await request(SEALED_CONFIG_PATH, signal, {
+    headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+  });
+  if (!response.ok) throw httpError(response.status);
+  return readRemoteConfig(await response.json(), SEALED_PROVIDER_ID).models;
 }
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -448,8 +479,9 @@ export default {
     // whole, only after checking that the credential it fetched with is still current.
     // configAt: when `config` was fetched. attempt: the latest fetch, { at, ok, reason? },
     // for the doctor.
-    let applied = { key: undefined, config: undefined, skills: [], configAt: undefined, attempt: undefined };
-    let reloaded = JSON.stringify([null, []]); // what OpenCode last reloaded with
+    // sealed: Sealed's models, or undefined; sealedAttempt as attempt, for Sealed.
+    let applied = { key: undefined, config: undefined, skills: [], configAt: undefined, attempt: undefined, sealed: undefined, sealedAttempt: undefined };
+    let reloaded = JSON.stringify([null, [], null]); // what OpenCode last reloaded with
     let signIn; // { controller, credentialID } of the sign-in in progress
 
     const active = async () => {
@@ -493,6 +525,8 @@ export default {
         skills: sameKey ? applied.skills : [],
         configAt: sameKey ? applied.configAt : undefined,
         attempt: undefined,
+        sealed: sameKey ? applied.sealed : undefined,
+        sealedAttempt: undefined,
       };
       let status; // undefined clears a "needs sign-in" mark
       if (before.key) {
@@ -505,6 +539,17 @@ export default {
           warn('config refresh failed; keeping the last good config', error);
           next.attempt = { at: Date.now(), ok: false, reason: describe(error) };
           if (error.status === 401) status = { status: 'needs_auth' };
+        }
+        // Sealed is optional: a failure keeps the last good models for this key, and
+        // never touches Standard. 503 means BayLeaf turned Sealed off: drop its models.
+        try {
+          next.sealed = await fetchSealedModels(before.key, lifetime.signal);
+          next.sealedAttempt = { at: Date.now(), ok: true };
+        } catch (error) {
+          if (lifetime.signal.aborted) return true;
+          warn('Sealed config refresh failed', error);
+          next.sealedAttempt = { at: Date.now(), ok: false, reason: describe(error) };
+          if (error.status === 503 || error.status === 401 || error.status === 403) next.sealed = undefined;
         }
         if (await hasTerminalLogin()) next.skills = [];
         else if (next.config) {
@@ -521,7 +566,7 @@ export default {
       if (after.key !== before.key || after.id !== before.id) return false;
       applied = next;
       if (before.key) await setStatus(before.connection, status);
-      const state = JSON.stringify([next.config ?? null, next.skills]);
+      const state = JSON.stringify([next.config ?? null, next.skills, next.sealed ?? null]);
       if (!reload) reloaded = state;
       else if (state !== reloaded) {
         await reloadAll();
@@ -658,6 +703,29 @@ export default {
           }
         });
       }
+      // Sealed shares the sign-in (the same BayLeaf key) but is its own provider, so its
+      // models are never confused with plaintext ones. Every Sealed model runs only
+      // through SEALED_PACKAGE. Left alone when this extension has no Sealed models, so a
+      // terminal Sealed login's provider keeps working.
+      if (!applied.sealed) return;
+      providers.update(SEALED_PROVIDER_ID, (provider) => {
+        provider.name = 'BayLeaf Sealed';
+        provider.integrationID = INTEGRATION_ID;
+        provider.activation = 'auto';
+        provider.package = SEALED_PACKAGE;
+        provider.settings = { ...provider.settings, ...structuredClone(SEALED_SETTINGS) };
+      });
+      for (const [id, entry] of Object.entries(applied.sealed)) {
+        providers.models.update(SEALED_PROVIDER_ID, id, (model) => {
+          model.name = entry.name;
+          model.package = SEALED_PACKAGE;
+          model.capabilities = { ...model.capabilities, tools: true, input: ['text'], output: ['text'] };
+          if (entry.cost) {
+            const { input, output, read, write } = entry.cost;
+            model.cost = [{ input, output, cache: { read, write } }];
+          }
+        });
+      }
     });
 
     await ctx.model.transform((models) => {
@@ -787,6 +855,17 @@ export default {
           add('Models', { state: 'warning', finding: `${count}${fetched}, but out of date: BayLeaf now curates ${wanted.length}, not the same set.${lastFailed}`, next: 'It updates within 10 minutes; to update now, restart OpenChamber.' });
         } else {
           add('Models', { state: 'ok', finding: `${count}${fetched}, matching BayLeaf's list.${lastFailed}` });
+        }
+
+        // Sealed: what this extension registered, from its own last fetch (no new request).
+        if (extension.key && modelList !== FAILED) {
+          const sealed = rows(modelList).filter((model) => model?.providerID === SEALED_PROVIDER_ID);
+          const sealedFailed = applied.sealedAttempt && !applied.sealedAttempt.ok ? ` The last refresh failed (${applied.sealedAttempt.reason}).` : '';
+          if (sealed.length > 0) {
+            add('Sealed', { state: 'ok', finding: `${sealed.length} BayLeaf Sealed model${sealed.length === 1 ? '' : 's'} available, encrypted on this computer to an attested enclave.${sealedFailed}` });
+          } else {
+            add('Sealed', { state: 'note', finding: `No BayLeaf Sealed models right now.${sealedFailed || ' BayLeaf may have Sealed turned off.'}`, next: 'Standard models still work. Sealed returns on its own within 10 minutes of BayLeaf offering it.' });
+          }
         }
 
         const current = defaultModel === FAILED ? undefined : unwrap(defaultModel);

@@ -16,16 +16,21 @@ satellite of the BayLeaf monorepo
 - `scripts/build-release.mjs`: builds `dist/openchamber-bayleaf.zip`, the release asset
   (only the files that run, plus the README), stamping `CHANNEL = 'release'` into the
   plugin. Its `FILES` list must cover everything the manifest points at (a test checks).
-- `plugin/index.js`: the OpenCode 2.4 promise-API plugin: sign-in, config, skills,
-  Zen, and the `bayleaf_doctor` tool. OpenCode loads it with a bare `import()`, so it
+- `plugin/index.js`: the OpenCode 2.4 promise-API plugin: sign-in, config (Standard as
+  `bayleaf-remote`, Sealed as `bayleaf-sealed-remote`), skills, Zen, and the
+  `bayleaf_doctor` tool. OpenCode loads it with a bare `import()`, so it
   **imports nothing** and uses Web APIs only.
 - `service/main.js`: the usage service (`service.provides: ["quota"]`), plain Node with
   no dependencies. OpenChamber posts `usage.read` to `/quota` with the `bayleaf-remote`
   credential; it reads BayLeaf's `GET /usage`.
-- `panel/`: the BayLeaf panel (Run doctor, links). `main.ts` is bundled into the
+- `panel/`: the BayLeaf panel (live account, network, allowances and status from the
+  service's `GET /panel`; Run doctor; links). `main.ts` is bundled into the
   committed `main.js` with `bunx openchamber-guest-bundle panel/main.ts panel/main.js`.
-- `assets/bayleaf.png`: the provider logo (`providerLogos`) and the panel's logo, from
-  the monorepo's `chat/models/basic/profile.png`.
+- `assets/bayleaf.png`: the panel's full-colour logo, from the monorepo's
+  `chat/models/basic/profile.png`.
+- `assets/bayleaf.svg`, `assets/bayleaf-sealed.svg`: line icons in `currentColor`, so
+  they follow the theme: the rail icon and Standard's provider logo (a bay leaf), and
+  Sealed's provider logo (the leaf shut in a glass jar). Check them at 16 px.
 - `test/plugin.test.js`, `test/service.test.js`, `test/release.test.js`: offline tests
   (`bun test`) with a fake plugin context and a fake `fetch`; the service test also runs
   the real process and checks its answers with the SDK's quota schemas; the release test
@@ -33,12 +38,22 @@ satellite of the BayLeaf monorepo
 
 ## Invariants
 
+- **Sealed models run only through `SEALED_PACKAGE`** (`opencode-tinfoil/provider`),
+  set on the provider and on every model, with the relay and attestation URLs fixed in
+  `SEALED_SETTINGS`, never taken from the response. OpenCode refuses a request whose
+  package fails to load (`provider.no-route`), with no plaintext fallback; keep it that
+  way. Never register a Sealed model under `bayleaf-remote` or with another package.
+  Known trade-off: OpenCode installs that package's npm `latest` on first use and keeps
+  it, unpinned (BayLeaf's terminal login pins `opencode-tinfoil` exactly).
+
 - **No state at module level.** OpenCode runs one plugin instance per location; keep
   all state inside `setup()`.
 - **Every request has a deadline** (`request()` adds one) and talks only to
   `https://api.bayleaf.dev`, with one exception: the doctor's update check reads
   `MAIN_PACKAGE_URL` on raw.githubusercontent.com (source builds) or
-  `LATEST_RELEASE_URL` on api.github.com (release builds), with no credential. Do not
+  `LATEST_RELEASE_URL` on api.github.com (release builds), with no credential. The
+  service's panel read also fetches `STATUS_URL` (UptimeRobot's undocumented JSON
+  behind status.bayleaf.dev), keyless, and treats any unexpected shape as unknown. Do not
   add another destination without updating the README's table.
 - **The doctor is read-only** and its output never holds the key or a device code (a
   test checks). It reports what the plugin and OpenCode know; it applies nothing.
@@ -57,8 +72,14 @@ satellite of the BayLeaf monorepo
   `releases/latest/download/openchamber-bayleaf.zip`. It must stay under OpenChamber's
   20 MB download limit (the build checks).
 - **The service** listens only on `127.0.0.1`, checks the service token on every
-  request, keeps nothing, logs nothing, and never returns the key. The panel never
-  receives the key.
+  request, writes nothing, logs nothing, and never returns the key. The panel never
+  receives the key. Its one piece of state is the key from the last `usage.read`,
+  held in memory inside `serve()` for `GET /panel`, replaced by each usage read
+  (dropped when that read has no credential or BayLeaf refuses it) and dropped
+  when the panel read is refused. Never persist it: OpenChamber's quota channel is
+  the only consented source, and it works wherever OpenChamber runs, unlike
+  reading OpenCode's `auth.json`, which holds every provider's key and exists
+  only beside a local OpenCode.
 - **Requests go only to validated `https://api.bayleaf.dev` URLs** (`apiURL()`), with
   `redirect: 'error'`. Skill files must sit under `/docs/opencode/skills/<name>/`.
 - **The sign-in poll is stoppable.** It stops when a new sign-in starts (the slot is

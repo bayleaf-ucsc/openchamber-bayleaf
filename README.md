@@ -85,7 +85,8 @@ approve the usage service and the panel added since.
 
 ## What runs on your computer
 
-Three pieces of code, plus the BayLeaf logo ([`assets/bayleaf.png`](assets/bayleaf.png)):
+Three pieces of code, plus the BayLeaf logo ([`assets/bayleaf.png`](assets/bayleaf.png)) and two
+icons ([`assets/bayleaf.svg`](assets/bayleaf.svg), [`assets/bayleaf-sealed.svg`](assets/bayleaf-sealed.svg)):
 
 - [`plugin/index.js`](plugin/index.js), about 850 lines of plain JavaScript with no
   dependencies. OpenChamber hands it to the OpenCode server it runs, and OpenCode runs
@@ -156,22 +157,36 @@ dollars and Sealed in requests, per day, with when they reset. OpenChamber asks 
 extension's service for them, handing it the key OpenCode stores for this extension's
 sign-in (`bayleaf-remote`) and no other credential. The panel never sees the key.
 
+The BayLeaf panel shows the same allowances, plus the account you're signed in as,
+whether you're on the campus network, and whether BayLeaf's monitoring checks are
+passing. For the account and allowances, the service reuses the key from OpenChamber's
+last usage reading, kept in memory only: it is never written to disk, is dropped when
+BayLeaf refuses it or you sign out, and is gone when OpenChamber stops the idle service
+(after ten quiet minutes). So right after OpenChamber starts, the panel asks you to open
+Settings → Usage once (or show BayLeaf in the Work Status panel). The panel checks when
+you open it and when you click Refresh, at most once a minute, never on a timer.
+
 ## What is sent, and where
 
 Every request the plugin and the service make has a deadline (10 seconds, 15 for
 usage), and they refuse redirects. There is no telemetry. All their requests go to
-`https://api.bayleaf.dev`, except the doctor's one update check on GitHub.
+`https://api.bayleaf.dev`, except the doctor's one update check on GitHub and the
+panel's read of BayLeaf's public status page.
 
 | When | From | Request | Carries |
 |---|---|---|---|
 | You click Sign in | plugin | `POST /auth/claim/initiate` | the label `OpenChamber` |
 | While you approve | plugin | `GET /auth/claim/poll?d=…` about every 1.5 s, up to 10 minutes | the one-time device code; the reply carries your key once |
 | Startup, sign-in, and every 10 minutes while signed in | plugin | `GET /.well-known/opencode/config` | your key, to get the curated models |
+| Same times | plugin | `GET /sealed/.well-known/opencode/config` | your key, to get the Sealed models |
 | Same times | plugin | `GET /docs/opencode/skills/…` | nothing (public files) |
 | The doctor runs | plugin | `GET /whoami`, `GET /usage`, `GET /.well-known/opencode/config` | your key (none when signed out) |
 | The doctor runs | plugin | `GET /campus-pass` | nothing; BayLeaf sees your network address, as with any request |
 | The doctor runs | plugin | installed from the release ZIP: `GET https://api.github.com/repos/bayleaf-ucsc/openchamber-bayleaf/releases/latest`; otherwise `GET https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json` | nothing (GitHub sees your network address) |
 | OpenChamber refreshes usage (about every 3 minutes while it shows usage) | service | `GET /usage` | your key |
+| You open the BayLeaf panel or click Refresh (at most once a minute) | service | `GET /whoami`, `GET /usage` | your key, when held from a usage reading |
+| Same times | service | `GET /campus-pass` | nothing; BayLeaf sees your network address |
+| Same times | service | `GET https://stats.uptimerobot.com/api/getMonitorList/tJ1Qkm7L0R` (the data behind status.bayleaf.dev) | nothing (UptimeRobot sees your network address) |
 
 Other parties take part, outside the plugin and the service:
 
@@ -183,13 +198,21 @@ Other parties take part, outside the plugin and the service:
   you in through UCSC's identity provider (via CILogon) if you are not signed in yet.
 - **OpenCode itself**, when you chat with a BayLeaf model: it sends the conversation
   to `https://api.bayleaf.dev/v1/chat/completions` with your key.
+- **OpenCode itself**, when you chat with a BayLeaf Sealed model: the first time, it
+  installs the `opencode-tinfoil` package from npm (npm sees your network address). It
+  then fetches the enclave's attestation bundle through `https://api.bayleaf.dev/sealed`,
+  verifies it on your computer, and sends the conversation encrypted to
+  `https://api.bayleaf.dev/sealed/v1/` with your key.
 
 The key BayLeaf hands over is your existing BayLeaf API key (it creates one if you
 have none), the same one shown on your [dashboard](https://api.bayleaf.dev/).
 
 ## Where your prompts go
 
-BayLeaf models here use BayLeaf API's **plaintext lane**. BayLeaf forwards each
+The extension offers two BayLeaf providers, signed in once: **BayLeaf** (the
+plaintext lane, the default) and **BayLeaf Sealed** (the encrypted lane).
+
+BayLeaf models use BayLeaf API's **plaintext lane**. BayLeaf forwards each
 request to [OpenRouter](https://openrouter.ai), only to zero-data-retention (ZDR)
 provider endpoints and only to verifiably open-weight models. Those providers process
 your prompt and do not keep it or train on it.
@@ -205,7 +228,16 @@ has the full account.
 Outside that boundary: the OpenCode server that OpenChamber talks to keeps your
 session history in its own storage (on your computer, for the desktop app), and
 OpenChamber's other features (other providers, other extensions) follow their own
-terms. BayLeaf Sealed, the encrypted lane, is not part of this extension.
+terms.
+
+**BayLeaf Sealed** models are stronger: OpenCode encrypts each request on your computer
+to a Tinfoil enclave whose attestation it has verified, and BayLeaf only relays
+ciphertext it cannot read. BayLeaf still sees metadata (time, size, your account). If
+that encryption cannot be set up (the package does not install, or the attestation does
+not verify), OpenCode refuses the request and sends nothing; it never falls back to the
+plaintext lane. One caveat: OpenCode installs whichever version of `opencode-tinfoil` is
+newest on npm the first time you use Sealed, and keeps it. BayLeaf's terminal login pins
+an exact version instead.
 
 ## Signing out and revoking
 

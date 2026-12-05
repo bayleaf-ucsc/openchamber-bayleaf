@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { quotaProviderSchemasV1 } from '@openchamber/sdk/schemas';
-import { readUsage, toWindows } from '../service/main.js';
+import { readPanel, readUsage, serve, toStatus, toWindows } from '../service/main.js';
 
 const KEY = 'sk-bayleaf-test';
 const usageBody = {
@@ -88,5 +88,93 @@ test('the service process checks its token and speaks the quota wire', async () 
     }
   } finally {
     child.kill();
+  }
+});
+
+const statusBody = {
+  statistics: { counts: { up: 9, total: 10 } },
+  psp: { monitors: [{ name: 'BayLeaf API: Health', statusClass: 'success' }, { name: 'BayLeaf Chat: Health', statusClass: 'danger' }] },
+};
+const campusBody = { campus_network: false };
+
+// A fake fetch for the panel: answers by URL, records what each request carried.
+const fakeBayLeaf = (overrides = {}) => {
+  const seen = [];
+  const impl = async (url, init) => {
+    seen.push({ url, auth: init.headers.Authorization, redirect: init.redirect });
+    if (overrides[url]) return overrides[url]();
+    if (url.endsWith('/whoami')) return json(200, { credential: 'key', email: 'slug@ucsc.edu' });
+    if (url.endsWith('/usage')) return json(200, usageBody);
+    if (url.endsWith('/campus-pass')) return json(200, campusBody);
+    if (url.includes('uptimerobot')) return json(200, statusBody);
+    return json(404, {});
+  };
+  return { impl, seen };
+};
+
+test('reads BayLeaf status defensively', () => {
+  expect(toStatus(statusBody)).toEqual({ state: 'degraded', up: 9, total: 10, down: ['BayLeaf Chat: Health'] });
+  expect(toStatus({ statistics: { counts: { up: 3, total: 3 } } })).toEqual({ state: 'up', up: 3, total: 3, down: [] });
+  for (const odd of [undefined, '<html>', { statistics: { counts: { up: '9', total: 10 } } }, { statistics: { counts: { up: 0, total: 0 } } }]) {
+    expect(toStatus(odd)).toEqual({ state: 'unknown' });
+  }
+});
+
+test('the panel shows account, allowances, network and status, and never the key', async () => {
+  const { impl, seen } = fakeBayLeaf();
+  const panel = await readPanel(KEY, impl);
+  expect(panel.account).toEqual({ state: 'ok', email: 'slug@ucsc.edu' });
+  expect(panel.allowances.map((a) => a.name)).toEqual(['Standard', 'Sealed']);
+  expect(panel.network).toBe('off-campus');
+  expect(panel.status.state).toBe('degraded');
+  expect(JSON.stringify(panel)).not.toContain(KEY);
+  // The key goes only to BayLeaf's keyed endpoints, never to the keyless ones.
+  for (const { url, auth, redirect } of seen) {
+    expect(redirect).toBe('error');
+    expect(auth).toBe(url.endsWith('/whoami') || url.endsWith('/usage') ? `Bearer ${KEY}` : undefined);
+  }
+});
+
+test('the panel without a key, with a refused key, and offline', async () => {
+  const { impl, seen } = fakeBayLeaf();
+  const waiting = await readPanel(undefined, impl);
+  expect(waiting.account.state).toBe('waiting');
+  expect(waiting.allowances).toBeNull();
+  expect(waiting.network).toBe('off-campus');
+  expect(seen.some(({ auth }) => auth)).toBe(false);
+
+  const refused = await readPanel(KEY, fakeBayLeaf({ 'https://api.bayleaf.dev/whoami': () => json(401, {}) }).impl);
+  expect(refused.account.state).toBe('refused');
+
+  const offline = await readPanel(KEY, async () => { throw new TypeError('fetch failed'); });
+  expect(offline).toMatchObject({ account: { state: 'unreachable' }, allowances: null, network: 'unknown', status: { state: 'unknown' } });
+});
+
+test('the service holds the key from a usage read, in memory, for the panel', async () => {
+  const { impl, seen } = fakeBayLeaf();
+  const server = serve('t', 0, impl);
+  await new Promise((resolve) => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const auth = { Authorization: 'Bearer t' };
+  const panel = async (fresh) => (await fetch(`${base}/panel${fresh ? '?fresh=1' : ''}`, { headers: auth })).json();
+  const quota = (credentials) => fetch(`${base}/quota`, { method: 'POST', headers: auth, body: JSON.stringify({ v: 1, requestId: 'r', method: 'usage.read', provider: 'ext-bayleaf', input: { credentials } }) });
+  try {
+    expect((await fetch(`${base}/panel`)).status).toBe(401);
+    expect((await panel()).account.state).toBe('waiting');
+    await quota({ 'bayleaf-remote': { type: 'api', key: KEY } });
+    const signedIn = await panel();
+    expect(signedIn.account).toEqual({ state: 'ok', email: 'slug@ucsc.edu' });
+    expect(JSON.stringify(signedIn)).not.toContain(KEY);
+    // Cached for a minute: a second ask makes no new requests, unless asked fresh.
+    const count = seen.length;
+    await panel();
+    expect(seen.length).toBe(count);
+    await panel(true);
+    expect(seen.length).toBeGreaterThan(count);
+    // A usage read without the credential (signed out) drops the held key.
+    await quota({});
+    expect((await panel()).account.state).toBe('waiting');
+  } finally {
+    server.close();
   }
 });

@@ -11,12 +11,19 @@
       .head h1 { font-size: 1.05em; margin: 0; }
       p { margin: 0; line-height: 1.45; }
       .muted { opacity: 0.75; font-size: 0.92em; }
+      .small { font-size: 0.85em; }
+      #live { display: flex; flex-direction: column; gap: 8px; }
+      .line { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+      .line .value { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+      .allowance { display: flex; flex-direction: column; gap: 4px; }
+      .foot { margin-top: 2px; }
     </style>
   </head>
   <body>
     <div id="root">
       <div class="head"><img src="../assets/bayleaf.png" alt="" /><h1>BayLeaf</h1></div>
       <p class="muted">UC Santa Cruz's situated counterplatform for generative AI.</p>
+      <div id="live" aria-live="polite"></div>
       <div id="doctor"></div>
       <p class="muted" id="doctor-note">
         The doctor asks the agent in this chat to check your BayLeaf setup. Its report (no key) goes to this
