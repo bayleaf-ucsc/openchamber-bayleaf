@@ -905,22 +905,47 @@ const sealedConfig = (models = { 'glm-5-3': { name: 'GLM-5.3', cost: { input: 1.
   },
 });
 
-test('Sealed: a second provider on the same sign-in, only through the verified transport', async () => {
+// The user's own pinned opencode-tinfoil, as OpenCode's plugin list reports it.
+const tinfoilPlugin = (version = '0.4.1', status = 'active') => ({
+  id: 'opencode-tinfoil',
+  source: { type: 'package', target: `opencode-tinfoil@${version}`, version },
+  state: status === 'active' ? { status } : { status, error: 'Cannot find module' },
+});
+const withPlugins = (ctx, list) => {
+  ctx.plugin = { list: async () => ({ location: { directory: '/x' }, data: list }) };
+  return ctx;
+};
+
+test('Sealed: a second provider on the same sign-in, only through the pinned transport', async () => {
   routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
-  const dispose = await plugin.setup(ctx);
+  const dispose = await plugin.setup(withPlugins(ctx, [tinfoilPlugin()]));
   const call = calls.find((c) => c.path === '/sealed/.well-known/opencode/config');
   expect(call.init.headers.Authorization).toBe(`Bearer ${KEY}`);
   const { providers, defaultModel } = project(state);
   const sealed = providers.get('bayleaf-sealed-remote');
+  // The provider package is what opencode-tinfoil's transform looks for; each model starts
+  // on a file URL that cannot load, which only that pinned plugin replaces.
   expect(sealed).toMatchObject({ name: 'BayLeaf Sealed', integrationID: 'bayleaf-remote', package: 'opencode-tinfoil/provider' });
   expect(sealed.settings).toEqual({ baseURL: `${API}/sealed/v1/`, tinfoil: { attestationBundleURL: `${API}/sealed`, transport: 'ehbp' } });
   const model = sealed.models.get('glm-5-3');
-  expect(model.package).toBe('opencode-tinfoil/provider');
+  expect(model.package).toBe('file:///bayleaf-sealed-needs-pinned-opencode-tinfoil/provider.js');
   expect(model.cost[0]).toEqual({ input: 1.8, output: 5.75, cache: { read: 1.8, write: 1.8 } });
   // Standard stays the default lane.
   expect(defaultModel).toBe('bayleaf-remote/openrouter:a/b');
   dispose();
+});
+
+test('Sealed: no pinned opencode-tinfoil 0.4.1+, no Sealed provider (never the unpinned latest)', async () => {
+  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  for (const list of [[], [tinfoilPlugin('0.4.0')], [tinfoilPlugin('0.4.1', 'failed')], [tinfoilPlugin('0.4.1'), tinfoilPlugin('0.3.2')], [{ source: { type: 'package', target: 'opencode-tinfoil' }, state: { status: 'active' } }]]) {
+    const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+    const dispose = await plugin.setup(withPlugins(ctx, list));
+    const { providers } = project(state);
+    expect(providers.has('bayleaf-sealed-remote')).toBe(false);
+    expect(providers.get('bayleaf-remote').models.has('openrouter:a/b')).toBe(true);
+    dispose();
+  }
 });
 
 test('Sealed off or failing: no Sealed provider, Standard unaffected', async () => {
@@ -950,7 +975,7 @@ test('doctor: flags a stale BayLeaf plugin path, an old opencode-tinfoil and a d
       data: [
         { id: 'bayleaf', source: { type: 'local', path: '/Users/me/openchamber-bayleaf/plugin' }, state: { status: 'active' } },
         { source: { type: 'local', path: '/Users/me/.config/openchamber/extensions/bayleaf/plugin' }, state: { status: 'failed', error: 'Cannot find module' } },
-        { id: 'opencode-tinfoil', source: { type: 'package', target: 'opencode-tinfoil@0.3.1', version: '0.3.1' }, state: { status: 'active' } },
+        tinfoilPlugin('0.3.1'),
         { source: { type: 'local', path: '/Users/me/other-plugin' }, state: { status: 'failed', error: 'unrelated' } },
       ],
     }),
@@ -965,22 +990,33 @@ test('doctor: flags a stale BayLeaf plugin path, an old opencode-tinfoil and a d
   expect(find('Plugins')).toMatchObject({ state: 'warning' });
   expect(find('Plugins').finding).toContain('extensions/bayleaf/plugin');
   expect(find('Plugins').finding).not.toContain('other-plugin');
-  expect(find('Sealed transport')).toMatchObject({ state: 'note' });
-  expect(find('Sealed transport').next).toContain('opencode-tinfoil@0.4.0');
+  expect(find('Sealed transport')).toMatchObject({ state: 'warning' });
+  expect(find('Sealed transport').finding).toContain('older than 0.4.1');
+  expect(find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.1');
   expect(find('Duplicate Sealed').finding).toContain('bayleaf-sealed');
   expect(report.status).toBe('warning');
   dispose();
 });
 
-test('doctor: every BayLeaf plugin loaded is reported as such', async () => {
+test('doctor: every BayLeaf plugin loaded; Sealed transport is a note when absent, ok when pinned', async () => {
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
-  ctx.plugin = { list: async () => [{ source: { type: 'local', path: '/a/openchamber-bayleaf/plugin' }, state: { status: 'active' } }] };
-  const dispose = await plugin.setup(ctx);
+  const own = { source: { type: 'local', path: '/a/openchamber-bayleaf/plugin' }, state: { status: 'active' } };
+  const dispose = await plugin.setup(withPlugins(ctx, [own]));
   healthy(state);
-  const { find } = await doctor(state);
-  expect(find('Plugins')).toMatchObject({ state: 'ok' });
-  expect(find('Sealed transport')).toBeUndefined();
+  let found = await doctor(state);
+  expect(found.find('Plugins')).toMatchObject({ state: 'ok' });
+  expect(found.find('Sealed transport')).toMatchObject({ state: 'note' });
+  expect(found.find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.1');
+  expect(found.report.status).toBe('ok');
   dispose();
+
+  const pinned = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const disposePinned = await plugin.setup(withPlugins(pinned.ctx, [own, tinfoilPlugin('0.4.1')]));
+  healthy(pinned.state);
+  found = await doctor(pinned.state);
+  expect(found.find('Sealed transport')).toMatchObject({ state: 'ok' });
+  expect(found.find('Sealed transport').finding).toContain('opencode-tinfoil@0.4.1');
+  disposePinned();
 });
 
 test('doctor: the live Sealed test runs only on request, and names a local transport failure', async () => {
@@ -989,7 +1025,7 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   const asked = [];
   let answer = async () => ({ location: { directory: '/x' }, data: { text: 'SEALED-OK' } });
   ctx.generate = { text: async (input) => (asked.push(input), answer()) };
-  const dispose = await plugin.setup(ctx);
+  const dispose = await plugin.setup(withPlugins(ctx, [tinfoilPlugin()]));
   healthy(state);
 
   expect((await doctor(state)).find('Sealed test')).toBeUndefined();
@@ -1002,7 +1038,11 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   answer = async () => { throw new TypeError("undefined is not an object (evaluating 'o.baseURL')"); };
   const broken = await doctor(state, { sealed: true });
   expect(broken.find('Sealed test')).toMatchObject({ state: 'problem' });
-  expect(broken.find('Sealed test').next).toContain('opencode-tinfoil@latest');
+  expect(broken.find('Sealed test').next).toContain('opencode plugin add opencode-tinfoil@');
+
+  answer = async () => { throw new Error('LoadError: file:///bayleaf-sealed-needs-pinned-opencode-tinfoil/provider.js'); };
+  const unpinned = await doctor(state, { sealed: true });
+  expect(unpinned.find('Sealed test').finding).toContain('did not take over');
   expect(broken.report.status).toBe('problem');
   expect(broken.report.summary).toContain('Sealed test');
   dispose();
@@ -1019,5 +1059,35 @@ test('doctor: installed files newer than the running code ask for a restart', as
   const { find } = await doctor(state);
   expect(find('Restart needed')).toMatchObject({ state: 'warning' });
   expect(find('Restart needed').finding).toContain('9.9.9');
+  dispose();
+});
+
+test('Sealed: turns on when plugin.updated reports the pinned plugin after setup', async () => {
+  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  // OpenCode lists no plugins during setup; the full list arrives with plugin.updated.
+  let list = [];
+  ctx.plugin = { list: async () => ({ location: { directory: '/x' }, data: list }) };
+  let fire;
+  const subscribe = ctx.event.subscribe;
+  ctx.event.subscribe = (input) =>
+    input.types?.includes('plugin.updated')
+      ? {
+          async *[Symbol.asyncIterator]() {
+            while (!input.signal.aborted) {
+              await new Promise((resolve) => (fire = resolve));
+              yield { type: 'plugin.updated' };
+            }
+          },
+        }
+      : subscribe(input);
+  const dispose = await plugin.setup(ctx);
+  expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(false);
+  const reloads = state.reloads;
+  list = [tinfoilPlugin('0.4.1')];
+  fire();
+  await tick(20);
+  expect(state.reloads).toBe(reloads + 1);
+  expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(true);
   dispose();
 });

@@ -131,29 +131,30 @@ as a card, one line per check, each with what to do next when something is wrong
 | Sign-in | the extension's sign-in; a terminal login (`opencode auth login https://api.bayleaf.dev`) and whether its key is still there (after `opencode auth logout` it is not, though OpenCode keeps the login listed); both at once |
 | Account | whether BayLeaf accepts the key, and the account email it belongs to |
 | Models | how many BayLeaf models OpenCode offers, when the plugin last fetched the list, and whether BayLeaf curates something different now |
-| Sealed | how many BayLeaf Sealed models OpenCode offers |
+| Sealed | how many BayLeaf Sealed models OpenCode offers, and which pinned `opencode-tinfoil` encrypts them |
 | Default model | what new sessions start on, against BayLeaf's recommended model |
 | OpenCode Zen | whether Zen is hidden |
 | Skills | BayLeaf skills listed more than once |
 | Plugins | BayLeaf or `opencode-tinfoil` entries in your OpenCode config that failed to load, such as the path of a copy that was removed |
-| Sealed transport | shown only when your OpenCode config pins an older `opencode-tinfoil` (below 0.4.0, or with a newer release). A note: the pin only prepares settings; OpenCode loads the encryption from its own saved copy, which only the live test checks |
+| Sealed transport | the `opencode-tinfoil` pinned in your own OpenCode config: none (Sealed is off; the command to turn it on), too old, unpinned or failed (what to run), or the version in use and whether a newer one is out |
 | Duplicate Sealed | shown only when another provider (a hand-written one, or a terminal Sealed login) also points at BayLeaf Sealed |
 | Network | whether this network is on campus, so that Campus Pass would also work |
 | Usage | your allowances used today |
 
 The doctor reads OpenCode's state on your computer (the BayLeaf credentials, the list of
 integrations, plugins, models, the default model, providers and skills, and the
-extension's own `package.json`) and changes no settings and spends no allowance.
-
-**Testing Sealed for real.** Some Sealed failures only show when a request is made, such
-as an outdated copy of the encryption package saved in OpenCode's cache. Ask the agent to
-"test BayLeaf Sealed" and it runs the doctor with `{"sealed": true}`: it also sends one
-fixed sentence ("Reply with exactly: SEALED-OK") to a Sealed model, which uses one of
-the day's Sealed requests. When the encryption cannot be set up, nothing is sent and the
-doctor says which folder to delete. A check it could not read says so, rather than passing. The
+extension's own `package.json`) and changes no settings and spends no allowance. A check
+it could not read says so, rather than passing. The
 card is the tool's output, so it also goes to the model the chat uses, like any tool
 result: it holds your account email and your allowances, never your key or a device code
 (the output is scrubbed of key-shaped text before it leaves the plugin).
+
+**Testing Sealed for real.** Some Sealed failures only show when a request is made, such
+as an OpenCode update the pinned encryption plugin does not support yet. Ask the agent to
+"test BayLeaf Sealed" and it runs the doctor with `{"sealed": true}`: it also sends one
+fixed sentence ("Reply with exactly: SEALED-OK") to a Sealed model, which uses one of the
+day's Sealed requests. When the encryption cannot be set up, nothing is sent, and the
+doctor says what to run.
 
 One effect on BayLeaf's side: any request made with your key (the doctor's, the usage
 display's, the model-list refresh, as well as chatting) marks your BayLeaf account as
@@ -211,9 +212,9 @@ Other parties take part, outside the plugin and the service:
   you in through UCSC's identity provider (via CILogon) if you are not signed in yet.
 - **OpenCode itself**, when you chat with a BayLeaf model: it sends the conversation
   to `https://api.bayleaf.dev/v1/chat/completions` with your key.
-- **OpenCode itself**, when you chat with a BayLeaf Sealed model: the first time, it
-  installs the `opencode-tinfoil` package from npm (npm sees your network address). It
-  then fetches the enclave's attestation bundle through `https://api.bayleaf.dev/sealed`,
+- **OpenCode itself**, when you turn Sealed on (`opencode plugin add
+  opencode-tinfoil@0.4.1`): it installs that exact version from npm (npm sees your
+  network address). When you chat with a BayLeaf Sealed model, it fetches the enclave's attestation bundle through `https://api.bayleaf.dev/sealed`,
   verifies it on your computer, and sends the conversation encrypted to
   `https://api.bayleaf.dev/sealed/v1/` with your key.
 
@@ -246,11 +247,33 @@ terms.
 **BayLeaf Sealed** models are stronger: OpenCode encrypts each request on your computer
 to a Tinfoil enclave whose attestation it has verified, and BayLeaf only relays
 ciphertext it cannot read. BayLeaf still sees metadata (time, size, your account). If
-that encryption cannot be set up (the package does not install, or the attestation does
-not verify), OpenCode refuses the request and sends nothing; it never falls back to the
-plaintext lane. One caveat: OpenCode installs whichever version of `opencode-tinfoil` is
-newest on npm the first time you use Sealed, and keeps it. BayLeaf's terminal login pins
-an exact version instead.
+that encryption cannot be set up, OpenCode refuses the request and sends nothing; it
+never falls back to the plaintext lane.
+
+### Turning Sealed on
+
+Sealed is off until you add its encryption plugin to your own OpenCode settings, once:
+
+```sh
+opencode plugin add opencode-tinfoil@0.4.1
+```
+
+Then restart OpenChamber; the BayLeaf Sealed models appear. The extension does not ship
+or choose that code. It marks its Sealed provider, and the plugin you pinned takes over
+its models, running its own copy of the encryption. So the version that encrypts your
+prompts is the one you chose, and it changes only when you run that command again with a
+newer version. Without the plugin the extension offers no Sealed models at all; it never
+falls back to whatever version npm has. Each release from 0.4.1 is published with
+provenance from a public build; check an install with `npm audit signatures`.
+
+What you still trust BayLeaf for: this extension runs inside OpenCode with access to your
+chats, so a malicious release could read a prompt before it is encrypted. Releases reach
+you only when you install them, and each one carries a signed record of the commit it was
+built from (`gh attestation verify openchamber-bayleaf.zip --repo
+bayleaf-ucsc/openchamber-bayleaf`). The skills the extension loads come from BayLeaf
+automatically, every ten minutes. BayLeaf's operator also maintains `opencode-tinfoil`.
+The [security assessment](https://github.com/bayleaf-ucsc/bayleaf/blob/main/politics/SECURITY.md)
+sets this out in full.
 
 ## Signing out and revoking
 

@@ -29,6 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # Sigstore signing for the build attestation
+      attestations: write
     concurrency:
       group: release
       cancel-in-progress: false
@@ -88,6 +90,12 @@ jobs:
           mkdir dist/unpacked
           unzip -q dist/openchamber-bayleaf.zip -d dist/unpacked
           bunx openchamber-guest-check dist/unpacked
+      # A signed record that this ZIP was built here, from this commit, so anyone can check
+      # it: gh attestation verify openchamber-bayleaf.zip --repo bayleaf-ucsc/openchamber-bayleaf
+      - if: steps.plan.outputs.publish == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/openchamber-bayleaf.zip
       - if: steps.plan.outputs.publish == 'true'
         name: Publish the release
         run: |

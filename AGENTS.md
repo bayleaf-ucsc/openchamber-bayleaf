@@ -38,14 +38,14 @@ satellite of the BayLeaf monorepo
 
 ## Invariants
 
-- **Sealed models run only through `SEALED_PACKAGE`** (`opencode-tinfoil/provider`),
-  set on the provider and on every model, with the relay and attestation URLs fixed in
-  `SEALED_SETTINGS`, never taken from the response. OpenCode refuses a request whose
-  package fails to load (`provider.no-route`), with no plaintext fallback; keep it that
-  way. Never register a Sealed model under `bayleaf-remote` or with another package.
-  Known trade-off: OpenCode installs that package's npm `latest` on first use and keeps
-  it, unpinned (BayLeaf's terminal login pins `opencode-tinfoil` exactly).
-
+- **Sealed's encryption is the user's pinned `opencode-tinfoil`, never ours.** The
+  extension registers `bayleaf-sealed-remote` only while OpenCode lists an active,
+  exactly pinned `opencode-tinfoil` of at least `TINFOIL_MIN`, with provider package
+  `TINFOIL_PROVIDER` and every model on `SEALED_UNPINNED` (a file URL that cannot load),
+  which only that plugin's transform replaces with its own `provider.js`. Never bundle
+  the transport, never let a model fall back to the bare `opencode-tinfoil/provider`
+  (npm `latest`), and keep `SEALED_SETTINGS` fixed in code, never from the response.
+  OpenCode lists no plugins during setup; the `plugin.updated` listener rechecks.
 - **No state at module level.** OpenCode runs one plugin instance per location; keep
   all state inside `setup()`.
 - **Every request has a deadline** (`request()` adds one) and talks only to
@@ -71,6 +71,8 @@ satellite of the BayLeaf monorepo
   rewrites it to `'release'` and fails otherwise. The doctor uses it to tell a ZIP
   install to reinstall from the release link (OpenChamber offers ZIP installs no
   updates) and a Git install to update in Settings > Extensions.
+- **Every release ZIP gets a build attestation** (`actions/attest-build-provenance` in
+  `check.yml`), so users can check it with `gh attestation verify`.
 - **The release asset is named exactly `openchamber-bayleaf.zip`**, and every release
   is marked latest: BayLeaf's launcher, the API dashboard and the README link to
   `releases/latest/download/openchamber-bayleaf.zip`. It must stay under OpenChamber's

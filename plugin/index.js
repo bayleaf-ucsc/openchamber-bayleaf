@@ -13,9 +13,9 @@
 //     models and default model. Refreshed every 10 minutes; the last good copy is kept
 //     when a refresh fails.
 //   - Sealed: with the same key, GET /sealed/.well-known/opencode/config, and register its
-//     models as a second provider, "bayleaf-sealed-remote", that only opencode-tinfoil's
-//     verified transport can run (see SEALED_PACKAGE). Optional: if it fails, Standard
-//     still works.
+//     models as a second provider, "bayleaf-sealed-remote", only when the user's own
+//     OpenCode config pins opencode-tinfoil (see SEALED_UNPINNED). Optional: if it fails,
+//     Standard still works.
 //   - Skills: fetch the hosted skills the config names and embed them.
 //   - Hide OpenCode Zen (provider "opencode"), whose free models keep prompts.
 //   - The bayleaf_doctor agent tool: a read-only diagnosis of all of the above, plus
@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.3.1'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.0'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -61,14 +61,17 @@ const METHOD_ID = 'browser';
 const ZEN_PROVIDER_ID = 'opencode';
 const SEALED_PROVIDER_ID = 'bayleaf-sealed-remote';
 const SEALED_CONFIG_PATH = '/sealed/.well-known/opencode/config';
-// The provider package that encrypts each request to the enclave after verifying its
-// attestation. OpenCode refuses a request whose package fails to load or construct
-// (provider.no-route): it never falls back to a plaintext provider, so a broken install
-// sends nothing. Trade-off, chosen deliberately: OpenCode's loader drops any version in
-// this string, so it installs opencode-tinfoil's npm `latest` on first use and keeps
-// that copy (~/.cache/opencode/npm/opencode-tinfoil@latest/) until the cache is cleared.
-// BayLeaf's own login config pins the plugin exactly instead; this is not pinned.
-const SEALED_PACKAGE = 'opencode-tinfoil/provider';
+// Sealed's encryption is never chosen or shipped by this extension. The user pins
+// opencode-tinfoil in their own OpenCode config (`opencode plugin add
+// opencode-tinfoil@x.y.z`); its model transform finds providers marked with
+// `settings.tinfoil` whose package is TINFOIL_PROVIDER, and points their models at that
+// pinned install's own provider.js. Each model starts on SEALED_UNPINNED, a file URL
+// that does not exist: if the pinned plugin's transform did not run, OpenCode cannot load
+// the model and refuses the request (provider.no-route), so nothing is sent, and never
+// through npm's unpinned `latest`. This keeps BayLeaf to naming a relay and settings,
+// whoever owns opencode-tinfoil.
+const TINFOIL_PROVIDER = 'opencode-tinfoil/provider';
+const SEALED_UNPINNED = 'file:///bayleaf-sealed-needs-pinned-opencode-tinfoil/provider.js';
 // Fixed here, never taken from the response: where the relay and its attestation live.
 const SEALED_SETTINGS = {
   baseURL: `${API}/sealed/v1/`,
@@ -387,10 +390,12 @@ const restartFinding = (installed) =>
       }
     : undefined;
 
-// opencode-tinfoil, the package that encrypts BayLeaf Sealed requests. Versions below this
-// cannot build models on OpenCode 2.4 (its model API moved from `route` to `api`).
+// opencode-tinfoil, the package that encrypts BayLeaf Sealed requests. From this version it
+// runs its own pinned provider.js; earlier ones let OpenCode load npm's `latest` instead,
+// or (below 0.4.0) cannot build models on OpenCode 2.4 at all.
 const TINFOIL_PACKAGE = 'opencode-tinfoil';
-const TINFOIL_MIN = '0.4.0';
+const TINFOIL_MIN = '0.4.1';
+const TINFOIL_ADD = `opencode plugin add ${TINFOIL_PACKAGE}@${TINFOIL_MIN}`;
 const LIVE_PROMPT = 'Reply with exactly: SEALED-OK';
 const LIVE_TIMEOUT_MS = 60_000;
 
@@ -419,21 +424,53 @@ const pluginFindings = (list) => {
       next: 'Remove that entry from "plugin" in your OpenCode config (~/.config/opencode/opencode.json), or point it at the folder the extension is installed in now, then restart OpenChamber.',
     }]);
   }
-  // The pinned version is only the config step. OpenCode loads the encryption itself from
-  // opencode-tinfoil/provider, whichever version it first cached as `latest`, whatever
-  // this pin says; only the live test (sealed: true) can tell whether that copy works.
-  for (const plugin of list) {
-    const version = tinfoilVersion(plugin);
-    if (!version || plugin?.state?.status === 'failed') continue;
-    if ((version !== 'unpinned' && compareVersions(version, TINFOIL_MIN) < 0) || plugin.source.outdated) {
-      found.push(['Sealed transport', {
-        state: 'note',
-        finding: `Your OpenCode config loads ${pluginLabel(plugin)}, an older release. It only prepares Sealed provider settings; the encryption itself comes from a separate copy OpenCode saves, so this alone breaks nothing.`,
-        next: `Optional: change it to ${TINFOIL_PACKAGE}@${TINFOIL_MIN} or newer, or remove it if only the extension's Sealed models are used. To check Sealed works, ask to "test BayLeaf Sealed".`,
-      }]);
-    }
-  }
+  found.push(['Sealed transport', transportFinding(pinnedTransport(list))]);
   return found;
+};
+
+// The opencode-tinfoil entry that can carry Sealed: loaded, pinned exactly, new enough.
+// Returns { version, outdated } or { missing: reason }.
+const pinnedTransport = (list) => {
+  const entries = list.filter((plugin) => tinfoilVersion(plugin));
+  // Every loaded opencode-tinfoil rewrites the same models, and before 0.4.1 to npm's
+  // unpinned `latest`; whichever runs last wins. So exactly one entry, or Sealed stays off.
+  if (entries.length > 1) return { missing: 'several', label: entries.map(pluginLabel).join(', ') };
+  const usable = entries.find((plugin) => {
+    const version = tinfoilVersion(plugin);
+    return plugin?.state?.status === 'active' && version !== 'unpinned' && compareVersions(version, TINFOIL_MIN) >= 0;
+  });
+  if (usable) return { version: tinfoilVersion(usable), outdated: Boolean(usable.source.outdated) };
+  if (!entries.length) return { missing: 'none' };
+  const entry = entries[0];
+  if (entry?.state?.status === 'failed') return { missing: 'failed', label: pluginLabel(entry) };
+  return { missing: tinfoilVersion(entry) === 'unpinned' ? 'unpinned' : 'old', label: pluginLabel(entry) };
+};
+
+const transportFinding = (transport) => {
+  if (transport.version) {
+    return transport.outdated
+      ? { state: 'note', finding: `Sealed encryption: ${TINFOIL_PACKAGE}@${transport.version}, pinned in your OpenCode config. A newer release is on npm.`, next: `When you choose to update: opencode plugin add ${TINFOIL_PACKAGE}@<version>, then restart OpenChamber. Releases carry provenance; check with npm audit signatures.` }
+      : { state: 'ok', finding: `Sealed encryption: ${TINFOIL_PACKAGE}@${transport.version}, pinned in your OpenCode config.` };
+  }
+  if (transport.missing === 'none') {
+    // Sealed is opt-in: not having it is not a problem to fix.
+    return {
+      state: 'note',
+      finding: 'BayLeaf Sealed is off: it needs its encryption plugin pinned in your own OpenCode config, and there is none. Standard BayLeaf works as usual.',
+      next: `Only if you want Sealed: run in a terminal ${TINFOIL_ADD}, then restart OpenChamber.`,
+    };
+  }
+  const why = {
+    failed: `BayLeaf Sealed is off: OpenCode could not load ${transport.label}.`,
+    unpinned: `BayLeaf Sealed is off: your config loads ${transport.label} without an exact version, so the version could change without you.`,
+    old: `BayLeaf Sealed is off: your config pins ${transport.label}, older than ${TINFOIL_MIN}, which does not pin its own encryption code.`,
+    several: `BayLeaf Sealed is off: your OpenCode config loads more than one encryption plugin (${transport.label}), and an older one could undo the pin.`,
+  }[transport.missing];
+  return {
+    state: 'warning',
+    finding: `${why} Standard BayLeaf works as usual.`,
+    next: `Keep exactly one ${TINFOIL_PACKAGE} entry, ${TINFOIL_MIN} or newer: remove the others from "plugin" or "plugins" in ~/.config/opencode/opencode.json, and if none is left run ${TINFOIL_ADD}. Then restart OpenChamber.`,
+  };
 };
 
 // Providers other than the extension's that also point at BayLeaf Sealed's relay.
@@ -559,8 +596,9 @@ export default {
     // configAt: when `config` was fetched. attempt: the latest fetch, { at, ok, reason? },
     // for the doctor.
     // sealed: Sealed's models, or undefined; sealedAttempt as attempt, for Sealed.
-    let applied = { key: undefined, config: undefined, skills: [], configAt: undefined, attempt: undefined, sealed: undefined, sealedAttempt: undefined };
-    let reloaded = JSON.stringify([null, [], null]); // what OpenCode last reloaded with
+    // transport: the pinned opencode-tinfoil that can carry Sealed (pinnedTransport()).
+    let applied = { key: undefined, config: undefined, skills: [], configAt: undefined, attempt: undefined, sealed: undefined, sealedAttempt: undefined, transport: { missing: 'none' } };
+    let reloaded = JSON.stringify([null, [], null, false]); // what OpenCode last reloaded with
     let signIn; // { controller, credentialID } of the sign-in in progress
 
     const active = async () => {
@@ -606,7 +644,12 @@ export default {
         attempt: undefined,
         sealed: sameKey ? applied.sealed : undefined,
         sealedAttempt: undefined,
+        transport: applied.transport,
       };
+      // Read on every pass: a plugin added later shows up after the next restart or refresh.
+      // An empty list means OpenCode is still loading plugins: keep what plugin.updated said.
+      const plugins = await ctx.plugin?.list?.().catch(() => undefined);
+      if (plugins !== undefined && rows(plugins).length) next.transport = pinnedTransport(rows(plugins));
       let status; // undefined clears a "needs sign-in" mark
       if (before.key) {
         try {
@@ -645,7 +688,7 @@ export default {
       if (after.key !== before.key || after.id !== before.id) return false;
       applied = next;
       if (before.key) await setStatus(before.connection, status);
-      const state = JSON.stringify([next.config ?? null, next.skills, next.sealed ?? null]);
+      const state = JSON.stringify([next.config ?? null, next.skills, next.sealed ?? null, Boolean(next.transport.version)]);
       if (!reload) reloaded = state;
       else if (state !== reloaded) {
         await reloadAll();
@@ -680,6 +723,29 @@ export default {
       refreshing ??= worker(reload);
       return refreshing;
     };
+
+    // OpenCode lists no plugins while they are still setting up (this one included), and
+    // announces the full list with plugin.updated moments later. Recheck the pinned
+    // transport then, with no network request, and reload providers only if Sealed's
+    // availability changed.
+    void (async () => {
+      try {
+        for await (const _event of ctx.event.subscribe({ types: ['plugin.updated'], signal: lifetime.signal })) {
+          const plugins = await ctx.plugin?.list?.().catch(() => undefined);
+          if (plugins === undefined || lifetime.signal.aborted) continue;
+          const transport = pinnedTransport(rows(plugins));
+          if (JSON.stringify(transport) === JSON.stringify(applied.transport)) continue;
+          applied = { ...applied, transport };
+          const state = JSON.stringify([applied.config ?? null, applied.skills, applied.sealed ?? null, Boolean(transport.version)]);
+          if (state !== reloaded) {
+            reloaded = state;
+            await reloadAll();
+          }
+        }
+      } catch (error) {
+        if (!lifetime.signal.aborted) warn('plugin events ended', error);
+      }
+    })();
 
     // Listen before the first refresh, so a sign-in during startup is not missed.
     void (async () => {
@@ -783,21 +849,22 @@ export default {
         });
       }
       // Sealed shares the sign-in (the same BayLeaf key) but is its own provider, so its
-      // models are never confused with plaintext ones. Every Sealed model runs only
-      // through SEALED_PACKAGE. Left alone when this extension has no Sealed models, so a
-      // terminal Sealed login's provider keeps working.
-      if (!applied.sealed) return;
+      // models are never confused with plaintext ones. Registered only while the user's
+      // own config pins opencode-tinfoil; each model starts on SEALED_UNPINNED, which only
+      // that plugin's transform replaces (see TINFOIL_PROVIDER). Left alone otherwise, so
+      // a terminal Sealed login's provider keeps working.
+      if (!applied.sealed || !applied.transport.version) return;
       providers.update(SEALED_PROVIDER_ID, (provider) => {
         provider.name = 'BayLeaf Sealed';
         provider.integrationID = INTEGRATION_ID;
         provider.activation = 'auto';
-        provider.package = SEALED_PACKAGE;
+        provider.package = TINFOIL_PROVIDER;
         provider.settings = { ...provider.settings, ...structuredClone(SEALED_SETTINGS) };
       });
       for (const [id, entry] of Object.entries(applied.sealed)) {
         providers.models.update(SEALED_PROVIDER_ID, id, (model) => {
           model.name = entry.name;
-          model.package = SEALED_PACKAGE;
+          model.package = SEALED_UNPINNED;
           model.capabilities = { ...model.capabilities, tools: true, input: ['text'], output: ['text'] };
           if (entry.cost) {
             const { input, output, read, write } = entry.cost;
@@ -943,7 +1010,9 @@ export default {
           const sealed = rows(modelList).filter((model) => model?.providerID === SEALED_PROVIDER_ID);
           const sealedFailed = applied.sealedAttempt && !applied.sealedAttempt.ok ? ` The last refresh failed (${applied.sealedAttempt.reason}).` : '';
           if (sealed.length > 0) {
-            add('Sealed', { state: 'ok', finding: `${sealed.length} BayLeaf Sealed model${sealed.length === 1 ? '' : 's'} available, encrypted on this computer to an attested enclave.${sealedFailed}` });
+            add('Sealed', { state: 'ok', finding: `${sealed.length} BayLeaf Sealed model${sealed.length === 1 ? '' : 's'} available, encrypted on this computer by ${TINFOIL_PACKAGE}@${applied.transport.version} to an attested enclave.${sealedFailed}` });
+          } else if (!applied.transport.version) {
+            add('Sealed', { state: 'note', finding: 'No BayLeaf Sealed models: Sealed needs its encryption plugin (see Sealed transport).' });
           } else {
             add('Sealed', { state: 'note', finding: `No BayLeaf Sealed models right now.${sealedFailed || ' BayLeaf may have Sealed turned off.'}`, next: 'Standard models still work. Sealed returns on its own within 10 minutes of BayLeaf offering it.' });
           }
@@ -1046,12 +1115,19 @@ export default {
         const message = String(error?.message ?? error).slice(0, 200);
         // A model that cannot be built never sends anything: this is the cached encryption
         // package, not BayLeaf.
+        if (/bayleaf-sealed-needs-pinned/.test(message)) {
+          return {
+            state: 'problem',
+            finding: 'The pinned encryption plugin did not take over the BayLeaf Sealed models, so OpenCode refused the request and nothing was sent.',
+            next: `Check the Plugins and Sealed transport lines above; run ${TINFOIL_ADD} if needed, then restart OpenChamber.`,
+          };
+        }
         const local = /baseURL|no-route|not an object|construct|LoadError|does not export|opencode-tinfoil/i.test(message);
         return local
           ? {
               state: 'problem',
-              finding: `OpenCode could not set up the encryption for Sealed, so nothing was sent (${message}).`,
-              next: "OpenCode's saved copy of the encryption package is probably too old. Quit OpenChamber, delete the folder ~/.cache/opencode/npm/opencode-tinfoil@latest, and start OpenChamber again.",
+              finding: `OpenCode could not set up the encryption for Sealed with ${TINFOIL_PACKAGE}@${applied.transport.version ?? '?'}, so nothing was sent (${message}).`,
+              next: `This OpenCode may need a newer ${TINFOIL_PACKAGE}. Run in a terminal: opencode plugin add ${TINFOIL_PACKAGE}@<newer version>, then restart OpenChamber. If that does not help, see https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md`,
             }
           : { state: 'warning', finding: `The test request failed (${message}).`, next: 'Check https://status.bayleaf.dev, then try again.' };
       }
