@@ -111,6 +111,19 @@ satellite of the BayLeaf monorepo
 - Integration ID and provider ID are both `bayleaf-remote`. They must match, or
   OpenChamber's provider page shows a key form with no sign-out.
 
+## Testing against a real OpenCode
+
+- Switching an install between the release ZIP and a local folder can leave
+  `~/.config/opencode/opencode.json` pointing at the removed copy's `plugin/` path
+  (OpenChamber 2.9, December 2026); OpenCode then starts without BayLeaf. Check the
+  path before restarting. The doctor's Plugins check reports it once loaded.
+- Restarting the OpenCode server (`opencode service restart`) ends the session that
+  runs it, so do it from a separate terminal, not from the chat.
+- Try plugin changes in an isolated OpenCode instead:
+  `XDG_CONFIG_HOME=<tmp> opencode run --standalone --archived -m <model> "..."` with a
+  config that loads `plugin/` (and `opencode-tinfoil@<version>` for Sealed). It shares
+  the sign-in store, not your config or running server.
+
 ## Checks
 
 ```sh
