@@ -12,7 +12,7 @@
 //   - Config: with that key, GET /.well-known/opencode/config, then apply its provider
 //     models and default model. Refreshed every 10 minutes; the last good copy is kept
 //     when a refresh fails.
-//   - Sealed: with the same key, GET /sealed/.well-known/opencode/config, and register its
+//   - Sealed: GET /sealed/catalog (public), and, signed in, register its
 //     models as a second provider, "bayleaf-sealed-remote", only when the user's own
 //     OpenCode config pins opencode-tinfoil (see SEALED_UNPINNED). Optional: if it fails,
 //     Standard still works.
@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.0'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.1'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -60,7 +60,9 @@ const PROVIDER_ID = 'bayleaf-remote';
 const METHOD_ID = 'browser';
 const ZEN_PROVIDER_ID = 'opencode';
 const SEALED_PROVIDER_ID = 'bayleaf-sealed-remote';
-const SEALED_CONFIG_PATH = '/sealed/.well-known/opencode/config';
+// BayLeaf's curated Sealed models and prices: public, content-free, and not an OpenCode
+// provider definition (the remote-config Sealed login is retired).
+const SEALED_CATALOG_PATH = '/sealed/catalog';
 // Sealed's encryption is never chosen or shipped by this extension. The user pins
 // opencode-tinfoil in their own OpenCode config (`opencode plugin add
 // opencode-tinfoil@x.y.z`); its model transform finds providers marked with
@@ -175,12 +177,13 @@ async function fetchRemoteConfig(key, signal) {
 }
 
 // Sealed's models only: its relay, attestation and transport are fixed (SEALED_SETTINGS).
-async function fetchSealedModels(key, signal) {
-  const response = await request(SEALED_CONFIG_PATH, signal, {
-    headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
-  });
+// Keyless: the catalog is public. Reuses readRemoteConfig's checks on each entry.
+async function fetchSealedModels(signal) {
+  const response = await request(SEALED_CATALOG_PATH, signal, { headers: { Accept: 'application/json' } });
   if (!response.ok) throw httpError(response.status);
-  return readRemoteConfig(await response.json(), SEALED_PROVIDER_ID).models;
+  const body = await response.json();
+  const models = body && typeof body === 'object' ? body.models : undefined;
+  return readRemoteConfig({ config: { provider: { [SEALED_PROVIDER_ID]: { models } } } }, SEALED_PROVIDER_ID).models;
 }
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -665,13 +668,13 @@ export default {
         // Sealed is optional: a failure keeps the last good models for this key, and
         // never touches Standard. 503 means BayLeaf turned Sealed off: drop its models.
         try {
-          next.sealed = await fetchSealedModels(before.key, lifetime.signal);
+          next.sealed = await fetchSealedModels(lifetime.signal);
           next.sealedAttempt = { at: Date.now(), ok: true };
         } catch (error) {
           if (lifetime.signal.aborted) return true;
           warn('Sealed config refresh failed', error);
           next.sealedAttempt = { at: Date.now(), ok: false, reason: describe(error) };
-          if (error.status === 503 || error.status === 401 || error.status === 403) next.sealed = undefined;
+          if (error.status === 503 || error.status === 404 || error.status === 410) next.sealed = undefined;
         }
         if (await hasTerminalLogin()) next.skills = [];
         else if (next.config) {
@@ -1060,6 +1063,17 @@ export default {
         add('Skills', { state: 'ok', finding: `${names.length} BayLeaf skill${names.length === 1 ? '' : 's'}, each listed once.` });
       } else if (key) {
         add('Skills', { state: 'note', finding: 'No BayLeaf skills loaded.' });
+      }
+
+      // The retired Sealed login (opencode auth login https://api.bayleaf.dev/sealed): BayLeaf
+      // answers 410 now, so it only clutters the integration list.
+      const integrations = await ctx.integration.list().catch(() => undefined);
+      if (Array.isArray(unwrap(integrations)) && rows(integrations).some((integration) => integration?.id === `${API}/sealed`)) {
+        add('Retired Sealed login', {
+          state: 'note',
+          finding: 'A terminal Sealed login (api.bayleaf.dev/sealed) is still registered. BayLeaf retired it: its settings could be changed by BayLeaf at every start. It no longer loads anything.',
+          next: 'Remove it in a terminal: opencode auth logout https://api.bayleaf.dev/sealed. Sealed comes from the extension with your pinned opencode-tinfoil (see Sealed transport).',
+        });
       }
 
       // Plugins OpenCode tried to load: a stale BayLeaf path, an old opencode-tinfoil.

@@ -138,6 +138,7 @@ as a card, one line per check, each with what to do next when something is wrong
 | Plugins | BayLeaf or `opencode-tinfoil` entries in your OpenCode config that failed to load, such as the path of a copy that was removed |
 | Sealed transport | the `opencode-tinfoil` pinned in your own OpenCode config: none (Sealed is off; the command to turn it on), too old, unpinned or failed (what to run), or the version in use and whether a newer one is out |
 | Duplicate Sealed | shown only when another provider (a hand-written one, or a terminal Sealed login) also points at BayLeaf Sealed |
+| Retired Sealed login | shown only when the retired `opencode auth login https://api.bayleaf.dev/sealed` is still registered, with the command to remove it |
 | Network | whether this network is on campus, so that Campus Pass would also work |
 | Usage | your allowances used today |
 
@@ -191,7 +192,7 @@ panel's read of BayLeaf's public status page.
 | You click Sign in | plugin | `POST /auth/claim/initiate` | the label `OpenChamber` |
 | While you approve | plugin | `GET /auth/claim/poll?d=…` about every 1.5 s, up to 10 minutes | the one-time device code; the reply carries your key once |
 | Startup, sign-in, and every 10 minutes while signed in | plugin | `GET /.well-known/opencode/config` | your key, to get the curated models |
-| Same times | plugin | `GET /sealed/.well-known/opencode/config` | your key, to get the Sealed models |
+| Same times | plugin | `GET /sealed/catalog` | nothing (public): the curated Sealed models and prices |
 | Same times | plugin | `GET /docs/opencode/skills/…` | nothing (public files) |
 | The doctor runs | plugin | `GET /whoami`, `GET /usage`, `GET /.well-known/opencode/config` | your key (none when signed out) |
 | The doctor runs | plugin | `GET /campus-pass` | nothing; BayLeaf sees your network address, as with any request |

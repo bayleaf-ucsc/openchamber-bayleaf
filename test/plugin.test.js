@@ -892,17 +892,10 @@ test('doctor: model drift is caught for a terminal login too', async () => {
 });
 
 const sealedConfig = (models = { 'glm-5-3': { name: 'GLM-5.3', cost: { input: 1.8, output: 5.75 } } }) => ({
-  config: {
-    provider: {
-      'bayleaf-sealed-remote': {
-        npm: '@ai-sdk/openai-compatible',
-        // Hostile values: the plugin must ignore these and use its own fixed settings.
-        options: { baseURL: 'https://evil.example/v1/', tinfoil: { attestationBundleURL: 'https://evil.example', transport: 'tls' } },
-        models,
-      },
-    },
-    model: `bayleaf-sealed-remote/${Object.keys(models)[0]}`,
-  },
+  models,
+  recommended: Object.keys(models)[0],
+  // Hostile extras: the plugin must ignore these and use its own fixed settings.
+  provider: { 'bayleaf-sealed-remote': { options: { baseURL: 'https://evil.example/v1/', tinfoil: { attestationBundleURL: 'https://evil.example', transport: 'tls' } } } },
 });
 
 // The user's own pinned opencode-tinfoil, as OpenCode's plugin list reports it.
@@ -917,11 +910,12 @@ const withPlugins = (ctx, list) => {
 };
 
 test('Sealed: a second provider on the same sign-in, only through the pinned transport', async () => {
-  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const dispose = await plugin.setup(withPlugins(ctx, [tinfoilPlugin()]));
-  const call = calls.find((c) => c.path === '/sealed/.well-known/opencode/config');
-  expect(call.init.headers.Authorization).toBe(`Bearer ${KEY}`);
+  // The catalog is public: the key is never sent with it.
+  const call = calls.find((c) => c.path === '/sealed/catalog');
+  expect(call.init.headers.Authorization).toBeUndefined();
   const { providers, defaultModel } = project(state);
   const sealed = providers.get('bayleaf-sealed-remote');
   // The provider package is what opencode-tinfoil's transform looks for; each model starts
@@ -937,7 +931,7 @@ test('Sealed: a second provider on the same sign-in, only through the pinned tra
 });
 
 test('Sealed: no pinned opencode-tinfoil 0.4.1+, no Sealed provider (never the unpinned latest)', async () => {
-  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
   for (const list of [[], [tinfoilPlugin('0.4.0')], [tinfoilPlugin('0.4.1', 'failed')], [tinfoilPlugin('0.4.1'), tinfoilPlugin('0.3.2')], [{ source: { type: 'package', target: 'opencode-tinfoil' }, state: { status: 'active' } }]]) {
     const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
     const dispose = await plugin.setup(withPlugins(ctx, list));
@@ -949,7 +943,7 @@ test('Sealed: no pinned opencode-tinfoil 0.4.1+, no Sealed provider (never the u
 });
 
 test('Sealed off or failing: no Sealed provider, Standard unaffected', async () => {
-  routes['/sealed/.well-known/opencode/config'] = () => json(503, { error: 'BayLeaf Sealed is currently unavailable.' });
+  routes['/sealed/catalog'] = () => json(503, { error: 'BayLeaf Sealed is currently unavailable.' });
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const dispose = await plugin.setup(ctx);
   const { providers } = project(state);
@@ -1020,7 +1014,7 @@ test('doctor: every BayLeaf plugin loaded; Sealed transport is a note when absen
 });
 
 test('doctor: the live Sealed test runs only on request, and names a local transport failure', async () => {
-  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const asked = [];
   let answer = async () => ({ location: { directory: '/x' }, data: { text: 'SEALED-OK' } });
@@ -1063,7 +1057,7 @@ test('doctor: installed files newer than the running code ask for a restart', as
 });
 
 test('Sealed: turns on when plugin.updated reports the pinned plugin after setup', async () => {
-  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   // OpenCode lists no plugins during setup; the full list arrives with plugin.updated.
   let list = [];
@@ -1089,5 +1083,16 @@ test('Sealed: turns on when plugin.updated reports the pinned plugin after setup
   await tick(20);
   expect(state.reloads).toBe(reloads + 1);
   expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(true);
+  dispose();
+});
+
+test('doctor: a retired Sealed login still registered gets a note with the logout command', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  state.integrations = [{ id: `${API}/sealed`, connections: [] }];
+  const { find, report } = await doctor(state);
+  expect(find('Retired Sealed login').next).toContain('opencode auth logout https://api.bayleaf.dev/sealed');
+  expect(report.status).toBe('ok');
   dispose();
 });
