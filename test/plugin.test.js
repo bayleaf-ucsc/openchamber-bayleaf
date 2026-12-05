@@ -941,3 +941,83 @@ test('Sealed: signed out leaves a terminal Sealed login provider untouched', asy
   expect(providers.has('bayleaf-sealed-remote')).toBe(false);
   dispose();
 });
+
+test('doctor: flags a stale BayLeaf plugin path, an old opencode-tinfoil and a duplicate Sealed provider', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  ctx.plugin = {
+    list: async () => ({
+      location: { directory: '/x' },
+      data: [
+        { id: 'bayleaf', source: { type: 'local', path: '/Users/me/openchamber-bayleaf/plugin' }, state: { status: 'active' } },
+        { source: { type: 'local', path: '/Users/me/.config/openchamber/extensions/bayleaf/plugin' }, state: { status: 'failed', error: 'Cannot find module' } },
+        { id: 'opencode-tinfoil', source: { type: 'package', target: 'opencode-tinfoil@0.3.1', version: '0.3.1' }, state: { status: 'active' } },
+        { source: { type: 'local', path: '/Users/me/other-plugin' }, state: { status: 'failed', error: 'unrelated' } },
+      ],
+    }),
+  };
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  state.providers = [
+    { id: 'bayleaf-remote' },
+    { id: 'bayleaf-sealed', settings: { baseURL: `${API}/sealed/v1/` } },
+  ];
+  const { report, find } = await doctor(state);
+  expect(find('Plugins')).toMatchObject({ state: 'warning' });
+  expect(find('Plugins').finding).toContain('extensions/bayleaf/plugin');
+  expect(find('Plugins').finding).not.toContain('other-plugin');
+  expect(find('Sealed transport')).toMatchObject({ state: 'note' });
+  expect(find('Sealed transport').next).toContain('opencode-tinfoil@0.4.0');
+  expect(find('Duplicate Sealed').finding).toContain('bayleaf-sealed');
+  expect(report.status).toBe('warning');
+  dispose();
+});
+
+test('doctor: every BayLeaf plugin loaded is reported as such', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  ctx.plugin = { list: async () => [{ source: { type: 'local', path: '/a/openchamber-bayleaf/plugin' }, state: { status: 'active' } }] };
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  const { find } = await doctor(state);
+  expect(find('Plugins')).toMatchObject({ state: 'ok' });
+  expect(find('Sealed transport')).toBeUndefined();
+  dispose();
+});
+
+test('doctor: the live Sealed test runs only on request, and names a local transport failure', async () => {
+  routes['/sealed/.well-known/opencode/config'] = () => json(200, sealedConfig());
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const asked = [];
+  let answer = async () => ({ location: { directory: '/x' }, data: { text: 'SEALED-OK' } });
+  ctx.generate = { text: async (input) => (asked.push(input), answer()) };
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+
+  expect((await doctor(state)).find('Sealed test')).toBeUndefined();
+  expect(asked.length).toBe(0);
+
+  const ok = await doctor(state, { sealed: true });
+  expect(asked[0]).toEqual({ prompt: 'Reply with exactly: SEALED-OK', model: { id: 'glm-5-3', providerID: 'bayleaf-sealed-remote' } });
+  expect(ok.find('Sealed test').state).toBe('ok');
+
+  answer = async () => { throw new TypeError("undefined is not an object (evaluating 'o.baseURL')"); };
+  const broken = await doctor(state, { sealed: true });
+  expect(broken.find('Sealed test')).toMatchObject({ state: 'problem' });
+  expect(broken.find('Sealed test').next).toContain('opencode-tinfoil@latest');
+  expect(broken.report.status).toBe('problem');
+  expect(broken.report.summary).toContain('Sealed test');
+  dispose();
+});
+
+test('doctor: installed files newer than the running code ask for a restart', async () => {
+  const packagePath = new URL('../package.json', import.meta.url).pathname;
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  routes[packagePath] = () => json(200, { version: PACKAGE_VERSION });
+  expect((await doctor(state)).find('Restart needed')).toBeUndefined();
+  routes[packagePath] = () => json(200, { version: '9.9.9' });
+  const { find } = await doctor(state);
+  expect(find('Restart needed')).toMatchObject({ state: 'warning' });
+  expect(find('Restart needed').finding).toContain('9.9.9');
+  dispose();
+});

@@ -56,7 +56,11 @@ satellite of the BayLeaf monorepo
   behind status.bayleaf.dev), keyless, and treats any unexpected shape as unknown. Do not
   add another destination without updating the README's table.
 - **The doctor is read-only** and its output never holds the key or a device code (a
-  test checks). It reports what the plugin and OpenCode know; it applies nothing.
+  test checks). It reports what the plugin and OpenCode know; it applies nothing. Its
+  one local read is the extension's own `package.json` (Bun's `fetch` of a `file:`
+  URL, no import), to tell installed files from the running code. It spends allowance
+  only when called with `{"sealed": true}`: one fixed prompt (`LIVE_PROMPT`) to a
+  Sealed model through `ctx.generate.text`. Keep that opt-in; never send user content.
 - **The doctor's output shape is a contract with `contributes.tools` in
   `package.json`**: `{ status, summary, items: [{ check, state, finding, next? }] }`,
   states `ok`, `note`, `warning`, `problem`. Change both together. It stays a direct

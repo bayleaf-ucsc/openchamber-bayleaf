@@ -127,18 +127,30 @@ as a card, one line per check, each with what to do next when something is wrong
 | Check | What it looks at |
 |---|---|
 | Extension | this version against the latest `version` on GitHub, and how to update for the way you installed it |
+| Restart needed | shown only when the installed files are newer than the code OpenCode is running (an update OpenCode has not loaded yet) |
 | Sign-in | the extension's sign-in; a terminal login (`opencode auth login https://api.bayleaf.dev`) and whether its key is still there (after `opencode auth logout` it is not, though OpenCode keeps the login listed); both at once |
 | Account | whether BayLeaf accepts the key, and the account email it belongs to |
 | Models | how many BayLeaf models OpenCode offers, when the plugin last fetched the list, and whether BayLeaf curates something different now |
+| Sealed | how many BayLeaf Sealed models OpenCode offers |
 | Default model | what new sessions start on, against BayLeaf's recommended model |
 | OpenCode Zen | whether Zen is hidden |
 | Skills | BayLeaf skills listed more than once |
+| Plugins | BayLeaf or `opencode-tinfoil` entries in your OpenCode config that failed to load, such as the path of a copy that was removed |
+| Sealed transport | shown only when your OpenCode config pins an older `opencode-tinfoil` (below 0.4.0, or with a newer release). A note: the pin only prepares settings; OpenCode loads the encryption from its own saved copy, which only the live test checks |
+| Duplicate Sealed | shown only when another provider (a hand-written one, or a terminal Sealed login) also points at BayLeaf Sealed |
 | Network | whether this network is on campus, so that Campus Pass would also work |
 | Usage | your allowances used today |
 
 The doctor reads OpenCode's state on your computer (the BayLeaf credentials, the list of
-integrations, models, the default model, providers and skills) and changes no settings
-and spends no allowance. A check it could not read says so, rather than passing. The
+integrations, plugins, models, the default model, providers and skills, and the
+extension's own `package.json`) and changes no settings and spends no allowance.
+
+**Testing Sealed for real.** Some Sealed failures only show when a request is made, such
+as an outdated copy of the encryption package saved in OpenCode's cache. Ask the agent to
+"test BayLeaf Sealed" and it runs the doctor with `{"sealed": true}`: it also sends one
+fixed sentence ("Reply with exactly: SEALED-OK") to a Sealed model, which uses one of
+the day's Sealed requests. When the encryption cannot be set up, nothing is sent and the
+doctor says which folder to delete. A check it could not read says so, rather than passing. The
 card is the tool's output, so it also goes to the model the chat uses, like any tool
 result: it holds your account email and your allowances, never your key or a device code
 (the output is scrubbed of key-shaped text before it leaves the plugin).
@@ -182,6 +194,7 @@ panel's read of BayLeaf's public status page.
 | Same times | plugin | `GET /docs/opencode/skills/…` | nothing (public files) |
 | The doctor runs | plugin | `GET /whoami`, `GET /usage`, `GET /.well-known/opencode/config` | your key (none when signed out) |
 | The doctor runs | plugin | `GET /campus-pass` | nothing; BayLeaf sees your network address, as with any request |
+| The doctor runs with `{"sealed": true}` | OpenCode, for the plugin | one encrypted request to `https://api.bayleaf.dev/sealed/v1/` | your key and the fixed test sentence |
 | The doctor runs | plugin | installed from the release ZIP: `GET https://api.github.com/repos/bayleaf-ucsc/openchamber-bayleaf/releases/latest`; otherwise `GET https://raw.githubusercontent.com/bayleaf-ucsc/openchamber-bayleaf/main/package.json` | nothing (GitHub sees your network address) |
 | OpenChamber refreshes usage (about every 3 minutes while it shows usage) | service | `GET /usage` | your key |
 | You open the BayLeaf panel or click Refresh (at most once a minute) | service | `GET /whoami`, `GET /usage` | your key, when held from a usage reading |

@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.3.0'; // package.json's version; a test keeps them equal
+const VERSION = '0.3.1'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -363,6 +363,85 @@ async function apiJSON(path, key, signal) {
 }
 
 const SEMVER = /^\d+\.\d+\.\d+$/;
+
+// The version in the package.json installed next to this file. OpenCode keeps running
+// the plugin it loaded at startup, so after OpenChamber installs an update this can be
+// newer than VERSION until OpenCode restarts. A local file read (Bun's fetch reads
+// file: URLs), not a network request; undefined when it cannot be read.
+async function installedVersion() {
+  try {
+    const response = await fetch(new URL('../package.json', import.meta.url));
+    const body = await response.json();
+    return typeof body?.version === 'string' && SEMVER.test(body.version) ? body.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const restartFinding = (installed) =>
+  installed && installed !== VERSION
+    ? {
+        state: 'warning',
+        finding: `The extension's files are version ${installed}, but OpenCode is still running ${VERSION}, the code it loaded at startup.`,
+        next: 'Restart OpenChamber (or the OpenCode server it uses) so OpenCode loads the new version.',
+      }
+    : undefined;
+
+// opencode-tinfoil, the package that encrypts BayLeaf Sealed requests. Versions below this
+// cannot build models on OpenCode 2.4 (its model API moved from `route` to `api`).
+const TINFOIL_PACKAGE = 'opencode-tinfoil';
+const TINFOIL_MIN = '0.4.0';
+const LIVE_PROMPT = 'Reply with exactly: SEALED-OK';
+const LIVE_TIMEOUT_MS = 60_000;
+
+const pluginLabel = (plugin) =>
+  plugin?.source?.type === 'local' ? plugin.source.path : plugin?.source?.type === 'package' ? plugin.source.target : plugin?.id;
+
+// Plugin entries that concern BayLeaf: its own (by path or name) and opencode-tinfoil.
+const relevantPlugin = (plugin) => /bayleaf|opencode-tinfoil/i.test(String(pluginLabel(plugin) ?? ''));
+
+// The pinned opencode-tinfoil version of a package entry such as "opencode-tinfoil@0.3.1".
+const tinfoilVersion = (plugin) => {
+  if (plugin?.source?.type !== 'package') return undefined;
+  const target = String(plugin.source.target ?? '');
+  if (!target.startsWith(`${TINFOIL_PACKAGE}@`) && target !== TINFOIL_PACKAGE) return undefined;
+  const version = plugin.source.version ?? target.slice(TINFOIL_PACKAGE.length + 1);
+  return SEMVER.test(version) ? version : 'unpinned';
+};
+
+const pluginFindings = (list) => {
+  const found = [];
+  const failed = list.filter((plugin) => relevantPlugin(plugin) && plugin?.state?.status === 'failed');
+  if (failed.length) {
+    found.push(['Plugins', {
+      state: 'warning',
+      finding: `OpenCode could not load ${failed.map((plugin) => `${pluginLabel(plugin)} (${String(plugin.state.error ?? 'no reason given').slice(0, 160)})`).join('; ')}.`,
+      next: 'Remove that entry from "plugin" in your OpenCode config (~/.config/opencode/opencode.json), or point it at the folder the extension is installed in now, then restart OpenChamber.',
+    }]);
+  }
+  // The pinned version is only the config step. OpenCode loads the encryption itself from
+  // opencode-tinfoil/provider, whichever version it first cached as `latest`, whatever
+  // this pin says; only the live test (sealed: true) can tell whether that copy works.
+  for (const plugin of list) {
+    const version = tinfoilVersion(plugin);
+    if (!version || plugin?.state?.status === 'failed') continue;
+    if ((version !== 'unpinned' && compareVersions(version, TINFOIL_MIN) < 0) || plugin.source.outdated) {
+      found.push(['Sealed transport', {
+        state: 'note',
+        finding: `Your OpenCode config loads ${pluginLabel(plugin)}, an older release. It only prepares Sealed provider settings; the encryption itself comes from a separate copy OpenCode saves, so this alone breaks nothing.`,
+        next: `Optional: change it to ${TINFOIL_PACKAGE}@${TINFOIL_MIN} or newer, or remove it if only the extension's Sealed models are used. To check Sealed works, ask to "test BayLeaf Sealed".`,
+      }]);
+    }
+  }
+  return found;
+};
+
+// Providers other than the extension's that also point at BayLeaf Sealed's relay.
+const otherSealed = (providers) =>
+  providers.filter((provider) => {
+    const url = provider?.settings?.baseURL ?? provider?.options?.baseURL;
+    return provider?.id !== SEALED_PROVIDER_ID && typeof url === 'string' && url.startsWith(`${API}/sealed`);
+  });
 
 // The doctor's only request off api.bayleaf.dev: the newest version on GitHub, for this
 // build's channel. A release counts only once its ZIP is uploaded, so the doctor never
@@ -790,6 +869,8 @@ export default {
       };
 
       add('Extension', versionFinding(latest));
+      const restart = restartFinding(await installedVersion());
+      if (restart) add('Restart needed', restart);
 
       if (extension.key && terminal.key) {
         add('Sign-in', {
@@ -912,6 +993,25 @@ export default {
         add('Skills', { state: 'note', finding: 'No BayLeaf skills loaded.' });
       }
 
+      // Plugins OpenCode tried to load: a stale BayLeaf path, an old opencode-tinfoil.
+      const plugins = await ctx.plugin?.list?.().catch(() => FAILED);
+      if (plugins === FAILED) add('Plugins', cannotRead('the plugin list'));
+      else if (plugins !== undefined) {
+        const found = pluginFindings(rows(plugins));
+        for (const [check, item] of found) add(check, item);
+        if (!found.some(([check]) => check === 'Plugins')) add('Plugins', { state: 'ok', finding: 'Every BayLeaf-related plugin loaded.' });
+      }
+      if (providerList !== FAILED) {
+        const others = otherSealed(rows(providerList));
+        if (others.length) {
+          add('Duplicate Sealed', {
+            state: 'note',
+            finding: `Besides the extension's BayLeaf Sealed, ${others.map((provider) => provider.id).join(', ')} also point${others.length === 1 ? 's' : ''} at BayLeaf Sealed (a hand-written provider or a terminal login), so Sealed models are listed twice, perhaps with an older setup.`,
+            next: 'Remove it from "provider" in your OpenCode config (~/.config/opencode/opencode.json) unless you rely on it, then restart OpenChamber.',
+          });
+        }
+      }
+
       add('Network', campusFinding(campus, Boolean(key)));
       if (key) add('Usage', usageFinding(usage));
       // Say what was skipped, so a missing line never reads as a pass.
@@ -928,21 +1028,66 @@ export default {
       return { status, summary, items: findings };
     };
 
+    // The opt-in live check: one fixed request to a Sealed model, through the same path a
+    // chat takes. It spends one of the day's Sealed requests; no conversation content.
+    const liveSealed = async () => {
+      const models = rows(await ctx.model.list().catch(() => [])).filter((model) => model?.providerID === SEALED_PROVIDER_ID);
+      const model = models[0];
+      if (!model) return { state: 'note', finding: 'Not run: no BayLeaf Sealed model is available (see Sealed above).' };
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), LIVE_TIMEOUT_MS));
+      try {
+        const answer = unwrap(await Promise.race([ctx.generate.text({ prompt: LIVE_PROMPT, model: { id: model.id, providerID: SEALED_PROVIDER_ID } }), timeout]));
+        const text = typeof answer?.text === 'string' ? answer.text : '';
+        return /SEALED-?\s*OK/i.test(text)
+          ? { state: 'ok', finding: `A test request to ${model.name ?? model.id} went through, encrypted to the enclave (1 of today's Sealed requests).` }
+          : { state: 'warning', finding: `${model.name ?? model.id} answered, but not as expected.`, next: 'Try a Sealed model in a chat; if it fails, see https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md' };
+      } catch (error) {
+        if (error?.name === 'TimeoutError') return { state: 'warning', finding: 'The test request did not finish within a minute.', next: 'Check https://status.bayleaf.dev, then try again.' };
+        const message = String(error?.message ?? error).slice(0, 200);
+        // A model that cannot be built never sends anything: this is the cached encryption
+        // package, not BayLeaf.
+        const local = /baseURL|no-route|not an object|construct|LoadError|does not export|opencode-tinfoil/i.test(message);
+        return local
+          ? {
+              state: 'problem',
+              finding: `OpenCode could not set up the encryption for Sealed, so nothing was sent (${message}).`,
+              next: "OpenCode's saved copy of the encryption package is probably too old. Quit OpenChamber, delete the folder ~/.cache/opencode/npm/opencode-tinfoil@latest, and start OpenChamber again.",
+            }
+          : { state: 'warning', finding: `The test request failed (${message}).`, next: 'Check https://status.bayleaf.dev, then try again.' };
+      }
+    };
+
     await ctx.tool.transform((tools) => {
       tools.add({
         name: 'bayleaf_doctor',
         description:
           'Check the BayLeaf setup in OpenChamber and say what to fix: sign-in, key, models, default model, skills, ' +
-          'campus network, usage allowances, extension version. Takes no input and changes no settings. Use it when ' +
-          'BayLeaf models are missing or failing, sign-in seems broken, or the user asks about their BayLeaf setup or usage.',
+          'campus network, usage allowances, extension version, plugins. Changes no settings. Use it when BayLeaf ' +
+          'models are missing or failing, sign-in seems broken, or the user asks about their BayLeaf setup or usage. ' +
+          'Pass {"sealed": true} only when BayLeaf Sealed models fail or the user asks to test Sealed: it also sends one ' +
+          'short test request to a Sealed model.',
         // Direct, not inside Code Mode: a small model calls it by name without searching first.
         options: { codemode: false },
-        // Any input is accepted and ignored, so a stray argument never turns into an error.
-        input: { type: 'object', properties: {}, additionalProperties: true },
-        execute: async (_input, context) => {
+        // Any other input is accepted and ignored, so a stray argument never turns into an error.
+        input: {
+          type: 'object',
+          properties: { sealed: { type: 'boolean', description: 'Also send one short test request to a BayLeaf Sealed model (uses 1 of the daily Sealed requests).' } },
+          additionalProperties: true,
+        },
+        execute: async (input, context) => {
           const signal = context?.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
           try {
-            return { content: redact(JSON.stringify(await diagnose(signal)), await secrets()) };
+            const report = await diagnose(signal);
+            if (input?.sealed === true) {
+              const item = { check: 'Sealed test', ...(await liveSealed()) };
+              report.items.push(item);
+              if (RANK[item.state] > RANK[report.status]) report.status = item.state;
+              if (RANK[item.state] > 0) {
+                const flagged = report.items.filter((entry) => RANK[entry.state] > 0);
+                report.summary = `${flagged.length} to fix: ${flagged.map((entry) => entry.check).join(', ')}. Then run the doctor again.`;
+              }
+            }
+            return { content: redact(JSON.stringify(report), await secrets()) };
           } catch (error) {
             warn('doctor failed', error);
             const item = { check: 'Doctor', state: 'problem', finding: `The doctor could not finish (${describe(error)}).`, next: 'Run it again.' };
