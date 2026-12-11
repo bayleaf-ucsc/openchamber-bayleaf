@@ -115,6 +115,16 @@ satellite of the BayLeaf monorepo
 
 ## Testing against a real OpenCode
 
+- **There are two hosts.** OpenChamber's built-in OpenCode (the default) runs on
+  Electron's Node; the `opencode` program and OpenChamber's shared OpenCode service are
+  Bun-compiled. They share config and sign-ins, not code: Node has no `fetch` of
+  `file:` URLs and shares no modules with plugins (bayleaf#193). A maintainer on the
+  shared service tests only the Bun host. To test the built-in one, run
+  `ELECTRON_RUN_AS_NODE=1 /Applications/OpenChamber.app/Contents/MacOS/OpenChamber
+  /Applications/OpenChamber.app/Contents/Resources/opencode-server/serve.mjs serve --port <p>`
+  with isolated `XDG_*` directories, and drive it with `opencode run --server http://127.0.0.1:<p>`
+  (it prints the password to use as `OPENCODE_PASSWORD`).
+
 - Switching an install between the release ZIP and a local folder can leave
   `~/.config/opencode/opencode.json` pointing at the removed copy's `plugin/` path
   (OpenChamber 2.9, December 2026); OpenCode then starts without BayLeaf. Check the

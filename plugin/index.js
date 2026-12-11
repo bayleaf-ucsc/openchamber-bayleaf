@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.3'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.4'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -410,6 +410,29 @@ const CLI_INSTALL = 'curl -fsSL https://opencode.ai/v2/install | bash';
 // x.y.z of the running OpenCode, or undefined when it reports none we can read.
 const openCodeVersion = (ctx) => /^(\d+\.\d+\.\d+)/.exec(String(ctx?.app?.version ?? ''))?.[1];
 const openCodeTooOld = (version) => Boolean(version) && compareVersions(version, OPENCODE_MIN_FOR_SEALED) < 0;
+// Which OpenCode runs this plugin. The opencode program (curl script, Homebrew, npm) is
+// Bun-compiled; OpenChamber's built-in OpenCode server runs on Electron's Node. Both read
+// the same opencode.json and sign-ins, but the built-in one is a separate program with
+// its own version, and it shares no modules with plugins: a plugin's own `effect` is a
+// second copy, which breaks opencode-tinfoil's provider (bayleaf#193).
+const onBuiltInOpenCode = () => !globalThis.process?.versions?.bun;
+// The first opencode-tinfoil that works on the built-in OpenCode; undefined until one is
+// released. Sealed models stay registered there, so a fixed pin starts working at once.
+const TINFOIL_BUILTIN_FIXED = undefined;
+const tinfoilBrokenHere = (version) =>
+  Boolean(version) && onBuiltInOpenCode() && (!TINFOIL_BUILTIN_FIXED || compareVersions(version, TINFOIL_BUILTIN_FIXED) < 0);
+const SHARED_SERVICE = `Use the opencode program instead: in a terminal run opencode update (it needs ${OPENCODE_MIN_FOR_SEALED} or later; no opencode command? install it with ${CLI_INSTALL}), then in OpenChamber turn on Settings > General > OpenCode Server > Use shared OpenCode service, and run the doctor again.`;
+const builtInSealedFinding = (version) => ({
+  state: 'warning',
+  finding: `BayLeaf Sealed cannot answer here: ${TINFOIL_PACKAGE}@${version} does not yet work on OpenChamber's built-in OpenCode (known issue, https://github.com/bayleaf-ucsc/bayleaf/issues/193). Sealed models may still be listed, but requests fail with "Invalid bayleaf-sealed-remote/chat-completions stream event"; nothing is sent unencrypted. Standard BayLeaf works as usual.`,
+  next: SHARED_SERVICE,
+});
+const openCodeFinding = (version) => {
+  const v = version ? ` ${version}` : '';
+  return onBuiltInOpenCode()
+    ? { state: 'ok', finding: `OpenChamber's built-in OpenCode${v}. It reads the same settings and sign-ins as the opencode command in a terminal, but is a separate program: opencode --version describes the terminal one, not this.` }
+    : { state: 'ok', finding: `The opencode program${v} (OpenChamber's shared OpenCode service, or a terminal).` };
+};
 const LIVE_PROMPT = 'Reply with exactly: SEALED-OK';
 const LIVE_TIMEOUT_MS = 60_000;
 
@@ -454,6 +477,8 @@ const pluginFindings = (list, hostVersion) => {
       finding: `BayLeaf Sealed is off: it needs OpenCode ${OPENCODE_MIN_FOR_SEALED} or later, and this OpenChamber runs OpenCode ${hostVersion}. Nothing is sent unencrypted. Standard BayLeaf works as usual.`,
       next: 'Update OpenChamber when a version with a newer OpenCode is out (Settings > About, or openchamber.dev), then run the doctor again.',
     }]);
+  } else if (tinfoilBrokenHere(transport.version)) {
+    found.push(['Sealed transport', builtInSealedFinding(transport.version)]);
   } else {
     found.push(['Sealed transport', transportFinding(transport)]);
   }
@@ -970,6 +995,7 @@ export default {
       };
 
       add('Extension', versionFinding(latest));
+      add('OpenCode', openCodeFinding(openCodeVersion(ctx)));
       const restart = restartFinding(await installedVersion());
       if (restart) add('Restart needed', restart);
 
@@ -1043,7 +1069,9 @@ export default {
         if (extension.key && modelList !== FAILED) {
           const sealed = rows(modelList).filter((model) => model?.providerID === SEALED_PROVIDER_ID);
           const sealedFailed = applied.sealedAttempt && !applied.sealedAttempt.ok ? ` The last refresh failed (${applied.sealedAttempt.reason}).` : '';
-          if (sealed.length > 0) {
+          if (sealed.length > 0 && tinfoilBrokenHere(applied.transport.version)) {
+            add('Sealed', { state: 'note', finding: `${sealed.length} BayLeaf Sealed model${sealed.length === 1 ? '' : 's'} listed, but they cannot answer on this OpenCode (see Sealed transport).` });
+          } else if (sealed.length > 0) {
             add('Sealed', { state: 'ok', finding: `${sealed.length} BayLeaf Sealed model${sealed.length === 1 ? '' : 's'} available, encrypted on this computer by ${TINFOIL_PACKAGE}@${applied.transport.version} to an attested enclave.${sealedFailed}` });
           } else if (openCodeTooOld(openCodeVersion(ctx))) {
             add('Sealed', { state: 'note', finding: 'No BayLeaf Sealed models: this OpenCode is too old for Sealed (see Sealed transport).' });
@@ -1168,6 +1196,10 @@ export default {
             finding: 'The pinned encryption plugin did not take over the BayLeaf Sealed models, so OpenCode refused the request and nothing was sent.',
             next: `Check the Plugins and Sealed transport lines above; run ${TINFOIL_ADD} if needed, then restart OpenChamber.`,
           };
+        }
+        // The stream arrived and decrypted, but this OpenCode could not decode it (#193).
+        if (/stream event|valid JSON string/i.test(message) && tinfoilBrokenHere(applied.transport.version)) {
+          return { ...builtInSealedFinding(applied.transport.version), state: 'problem' };
         }
         const local = /baseURL|endpoint|route|no-route|not an object|undefined|construct|LoadError|does not export|opencode-tinfoil/i.test(message);
         return local

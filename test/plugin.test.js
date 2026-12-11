@@ -675,7 +675,7 @@ test('doctor: healthy sign-in reports every check ok, without the key', async ()
   const { report, raw, find } = await doctor(state);
   expect(report.summary).toBe('All good');
   expect(report.items.map((item) => item.check)).toEqual([
-    'Extension', 'Sign-in', 'Account', 'Models', 'Sealed', 'Default model', 'OpenCode Zen', 'Skills', 'Network', 'Usage',
+    'Extension', 'OpenCode', 'Sign-in', 'Account', 'Models', 'Sealed', 'Default model', 'OpenCode Zen', 'Skills', 'Network', 'Usage',
   ]);
   expect(find('Sealed').finding).toContain('1 BayLeaf Sealed model available');
   expect(find('Account').finding).toContain('someone@ucsc.edu');
@@ -1130,6 +1130,36 @@ test('catalog: unsafe model IDs are skipped', async () => {
   const sealed = project(state).providers.get('bayleaf-sealed-remote');
   expect([...sealed.models.keys()]).toEqual(['glm-5-3']);
   dispose();
+});
+
+test('doctor: names which OpenCode runs, and the built-in one that cannot run Sealed yet (#193)', async () => {
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
+  const bun = process.versions.bun;
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  ctx.app = { name: 'opencode', version: '2.5.1', channel: 'latest' };
+  let answer = async () => { throw new Error('Invalid bayleaf-sealed-remote/chat-completions stream event'); };
+  ctx.generate = { text: async () => answer() };
+  const dispose = await plugin_setup(ctx, [tinfoilPlugin()]);
+  healthy(state);
+  try {
+    const program = await doctor(state);
+    expect(program.find('OpenCode').finding).toContain('The opencode program 2.5.1');
+    expect(program.find('Sealed transport').state).toBe('ok');
+
+    delete process.versions.bun; // as on OpenChamber's built-in OpenCode (Node)
+    // Sealed stays registered, so a fixed pin works without a restart of the extension.
+    expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(true);
+    const builtIn = await doctor(state, { sealed: true });
+    expect(builtIn.find('OpenCode').finding).toContain("OpenChamber's built-in OpenCode 2.5.1");
+    expect(builtIn.find('Sealed transport')).toMatchObject({ state: 'warning' });
+    expect(builtIn.find('Sealed transport').next).toContain('Use shared OpenCode service');
+    expect(builtIn.find('Sealed').state).toBe('note');
+    expect(builtIn.find('Sealed test')).toMatchObject({ state: 'problem' });
+    expect(builtIn.find('Sealed test').finding).toContain('issues/193');
+  } finally {
+    process.versions.bun = bun;
+    dispose();
+  }
 });
 
 function plugin_setup(ctx, list) {
