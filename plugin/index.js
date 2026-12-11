@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.4'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.5'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -402,7 +402,10 @@ const restartFinding = (installed) =>
 // or (below 0.4.0) cannot build models on OpenCode 2.4 at all.
 const TINFOIL_PACKAGE = 'opencode-tinfoil';
 const TINFOIL_MIN = '0.4.1';
-const TINFOIL_ADD = `opencode plugin add ${TINFOIL_PACKAGE}@${TINFOIL_MIN}`;
+// The release to pin for new setups: the first that also works on OpenChamber's built-in
+// OpenCode. TINFOIL_MIN stays lower because 0.4.1 still works on the opencode program.
+const TINFOIL_RECOMMENDED = '0.4.2';
+const TINFOIL_ADD = `opencode plugin add ${TINFOIL_PACKAGE}@${TINFOIL_RECOMMENDED}`;
 // The oldest OpenCode the pinned opencode-tinfoil builds models for (its model API moved
 // from `route` to `api` in 2.4.5). OpenChamber bundles its own OpenCode, which can lag.
 const OPENCODE_MIN_FOR_SEALED = '2.4.5';
@@ -416,16 +419,17 @@ const openCodeTooOld = (version) => Boolean(version) && compareVersions(version,
 // its own version, and it shares no modules with plugins: a plugin's own `effect` is a
 // second copy, which breaks opencode-tinfoil's provider (bayleaf#193).
 const onBuiltInOpenCode = () => !globalThis.process?.versions?.bun;
-// The first opencode-tinfoil that works on the built-in OpenCode; undefined until one is
-// released. Sealed models stay registered there, so a fixed pin starts working at once.
-const TINFOIL_BUILTIN_FIXED = undefined;
+// The first opencode-tinfoil that works on the built-in OpenCode (it encrypts from a session
+// hook instead of building its own model). Sealed models stay registered on older pins, so
+// pinning this one starts working at once.
+const TINFOIL_BUILTIN_FIXED = '0.4.2';
 const tinfoilBrokenHere = (version) =>
   Boolean(version) && onBuiltInOpenCode() && (!TINFOIL_BUILTIN_FIXED || compareVersions(version, TINFOIL_BUILTIN_FIXED) < 0);
 const SHARED_SERVICE = `Use the opencode program instead: in a terminal run opencode update (it needs ${OPENCODE_MIN_FOR_SEALED} or later; no opencode command? install it with ${CLI_INSTALL}), then in OpenChamber turn on Settings > General > OpenCode Server > Use shared OpenCode service, and run the doctor again.`;
 const builtInSealedFinding = (version) => ({
   state: 'warning',
   finding: `BayLeaf Sealed cannot answer here: ${TINFOIL_PACKAGE}@${version} does not yet work on OpenChamber's built-in OpenCode (known issue, https://github.com/bayleaf-ucsc/bayleaf/issues/193). Sealed models may still be listed, but requests fail with "Invalid bayleaf-sealed-remote/chat-completions stream event"; nothing is sent unencrypted. Standard BayLeaf works as usual.`,
-  next: SHARED_SERVICE,
+  next: `Pin the fixed release: in a terminal run opencode plugin remove ${TINFOIL_PACKAGE}@${version}, then ${TINFOIL_ADD}, then restart OpenChamber (Settings > General > Restart server). Or: ${SHARED_SERVICE}`,
 });
 const openCodeFinding = (version) => {
   const v = version ? ` ${version}` : '';
@@ -1173,14 +1177,25 @@ export default {
     };
 
     // The opt-in live check: one fixed request to a Sealed model, through the same path a
-    // chat takes. It spends one of the day's Sealed requests; no conversation content.
+    // chat takes: a throwaway session, removed afterwards. (ctx.generate.text runs no session
+    // hooks, and opencode-tinfoil 0.4.2 encrypts from one, so it would fail closed there.) It
+    // spends one of the day's Sealed requests; no conversation content.
     const liveSealed = async () => {
       const models = rows(await ctx.model.list().catch(() => [])).filter((model) => model?.providerID === SEALED_PROVIDER_ID);
       const model = models[0];
       if (!model) return { state: 'note', finding: 'Not run: no BayLeaf Sealed model is available (see Sealed above).' };
       const timeout = new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), LIVE_TIMEOUT_MS));
       try {
-        const answer = unwrap(await Promise.race([ctx.generate.text({ prompt: LIVE_PROMPT, model: { id: model.id, providerID: SEALED_PROVIDER_ID } }), timeout]));
+        const ask = async () => {
+          const created = unwrap(await ctx.session.create({ title: 'BayLeaf doctor: Sealed test', model: { id: model.id, providerID: SEALED_PROVIDER_ID } }));
+          if (typeof created?.id !== 'string') throw new Error('could not start a test session');
+          try {
+            return unwrap(await ctx.session.generate({ sessionID: created.id, prompt: LIVE_PROMPT }));
+          } finally {
+            await ctx.session.remove({ sessionID: created.id }).catch(() => {});
+          }
+        };
+        const answer = await Promise.race([ask(), timeout]);
         const text = typeof answer?.text === 'string' ? answer.text : '';
         return /SEALED-?\s*OK/i.test(text)
           ? { state: 'ok', finding: `A test request to ${model.name ?? model.id} went through, encrypted to the enclave (1 of today's Sealed requests).` }

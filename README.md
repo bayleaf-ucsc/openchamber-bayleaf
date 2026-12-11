@@ -214,7 +214,7 @@ Other parties take part, outside the plugin and the service:
 - **OpenCode itself**, when you chat with a BayLeaf model: it sends the conversation
   to `https://api.bayleaf.dev/v1/chat/completions` with your key.
 - **OpenCode itself**, when you turn Sealed on (`opencode plugin add
-  opencode-tinfoil@0.4.1`): it installs that exact version from npm (npm sees your
+  opencode-tinfoil@0.4.2`): it installs that exact version from npm (npm sees your
   network address). When you chat with a BayLeaf Sealed model, it fetches the enclave's attestation bundle through `https://api.bayleaf.dev/sealed`,
   verifies it on your computer, and sends the conversation encrypted to
   `https://api.bayleaf.dev/sealed/v1/` with your key.
@@ -256,18 +256,17 @@ never falls back to the plaintext lane.
 Sealed is off until you add its encryption plugin to your own OpenCode settings, once:
 
 ```sh
-opencode plugin add opencode-tinfoil@0.4.1
+opencode plugin add opencode-tinfoil@0.4.2
 ```
 
 The BayLeaf Sealed models appear, usually within a minute (otherwise Settings > General >
 Restart server). No `opencode` command? Install it with
 `curl -fsSL https://opencode.ai/v2/install | bash` and open a new terminal. Sealed needs
 OpenCode 2.4.5 or later; when OpenChamber bundles an older one, the extension keeps Sealed
-off and the doctor says so. Known issue ([bayleaf#193](https://github.com/bayleaf-ucsc/bayleaf/issues/193)):
-`opencode-tinfoil@0.4.1` does not yet work on OpenChamber's built-in OpenCode, so the Sealed
-models appear but cannot answer there. The doctor says which OpenCode it runs in and, on the
-built-in one, how to switch to the shared OpenCode service (Settings > General > OpenCode
-Server), where Sealed works. The extension does not ship
+off and the doctor says so. Sealed on OpenChamber's built-in OpenCode needs
+`opencode-tinfoil` 0.4.2 or later ([bayleaf#193](https://github.com/bayleaf-ucsc/bayleaf/issues/193)):
+with 0.4.1 the Sealed models appear there but cannot answer. The doctor says which OpenCode
+it runs in and, with an older pin on the built-in one, how to move to 0.4.2. The extension does not ship
 or choose that code. It marks its Sealed provider, and the plugin you pinned takes over
 its models, running its own copy of the encryption. So the version that encrypts your
 prompts is the one you chose, and it changes only when you run that command again with a

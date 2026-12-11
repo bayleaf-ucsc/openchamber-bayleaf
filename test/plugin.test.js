@@ -986,7 +986,7 @@ test('doctor: flags a stale BayLeaf plugin path, an old opencode-tinfoil and a d
   expect(find('Plugins').finding).not.toContain('other-plugin');
   expect(find('Sealed transport')).toMatchObject({ state: 'warning' });
   expect(find('Sealed transport').finding).toContain('older than 0.4.1');
-  expect(find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.1');
+  expect(find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.2');
   expect(find('Duplicate Sealed').finding).toContain('bayleaf-sealed');
   expect(report.status).toBe('warning');
   dispose();
@@ -1000,7 +1000,7 @@ test('doctor: every BayLeaf plugin loaded; Sealed transport is a note when absen
   let found = await doctor(state);
   expect(found.find('Plugins')).toMatchObject({ state: 'ok' });
   expect(found.find('Sealed transport')).toMatchObject({ state: 'note' });
-  expect(found.find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.1');
+  expect(found.find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.2');
   expect(found.report.status).toBe('ok');
   dispose();
 
@@ -1018,7 +1018,13 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const asked = [];
   let answer = async () => ({ location: { directory: '/x' }, data: { text: 'SEALED-OK' } });
-  ctx.generate = { text: async (input) => (asked.push(input), answer()) };
+  const removed = [];
+  ctx.session = {
+    ...ctx.session,
+    create: async (input) => (asked.push(input), { location: { directory: '/x' }, data: { id: 'ses_test' } }),
+    generate: async (input) => (asked.push(input), answer()),
+    remove: async (input) => (removed.push(input), undefined),
+  };
   const dispose = await plugin.setup(withPlugins(ctx, [tinfoilPlugin()]));
   healthy(state);
 
@@ -1026,7 +1032,10 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   expect(asked.length).toBe(0);
 
   const ok = await doctor(state, { sealed: true });
-  expect(asked[0]).toEqual({ prompt: 'Reply with exactly: SEALED-OK', model: { id: 'glm-5-3', providerID: 'bayleaf-sealed-remote' } });
+  // A throwaway session on the Sealed model, asked once, then removed.
+  expect(asked[0]).toEqual({ title: 'BayLeaf doctor: Sealed test', model: { id: 'glm-5-3', providerID: 'bayleaf-sealed-remote' } });
+  expect(asked[1]).toEqual({ sessionID: 'ses_test', prompt: 'Reply with exactly: SEALED-OK' });
+  expect(removed).toEqual([{ sessionID: 'ses_test' }]);
   expect(ok.find('Sealed test').state).toBe('ok');
 
   answer = async () => { throw new TypeError("undefined is not an object (evaluating 'o.baseURL')"); };
@@ -1138,7 +1147,7 @@ test('doctor: names which OpenCode runs, and the built-in one that cannot run Se
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   ctx.app = { name: 'opencode', version: '2.5.1', channel: 'latest' };
   let answer = async () => { throw new Error('Invalid bayleaf-sealed-remote/chat-completions stream event'); };
-  ctx.generate = { text: async () => answer() };
+  ctx.session = { ...ctx.session, create: async () => ({ id: 'ses_test' }), generate: async () => answer(), remove: async () => undefined };
   const dispose = await plugin_setup(ctx, [tinfoilPlugin()]);
   healthy(state);
   try {
@@ -1156,6 +1165,24 @@ test('doctor: names which OpenCode runs, and the built-in one that cannot run Se
     expect(builtIn.find('Sealed').state).toBe('note');
     expect(builtIn.find('Sealed test')).toMatchObject({ state: 'problem' });
     expect(builtIn.find('Sealed test').finding).toContain('issues/193');
+  } finally {
+    process.versions.bun = bun;
+    dispose();
+  }
+});
+
+test('doctor: on the built-in OpenCode, the fixed opencode-tinfoil pin is healthy (#193)', async () => {
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
+  const bun = process.versions.bun;
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin_setup(ctx, [tinfoilPlugin('0.4.2')]);
+  healthy(state);
+  try {
+    delete process.versions.bun;
+    const { find } = await doctor(state);
+    expect(find('Sealed transport').state).toBe('ok');
+    expect(find('Sealed transport').finding).toContain('opencode-tinfoil@0.4.2');
+    expect(find('Sealed').state).toBe('ok');
   } finally {
     process.versions.bun = bun;
     dispose();
