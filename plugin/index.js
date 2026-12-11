@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.5'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.6'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -1187,7 +1187,10 @@ export default {
       const timeout = new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), LIVE_TIMEOUT_MS));
       try {
         const ask = async () => {
-          const created = unwrap(await ctx.session.create({ title: 'BayLeaf doctor: Sealed test', model: { id: model.id, providerID: SEALED_PROVIDER_ID } }));
+          // Not unwrap(): a session's own fields include `location`, which unwrap reads as a
+          // wrapped result. Take the session itself, or its `data` if a host wraps it.
+          const raw = await ctx.session.create({ title: 'BayLeaf doctor: Sealed test', model: { id: model.id, providerID: SEALED_PROVIDER_ID } });
+          const created = typeof raw?.id === 'string' ? raw : raw?.data;
           if (typeof created?.id !== 'string') throw new Error('could not start a test session');
           try {
             return unwrap(await ctx.session.generate({ sessionID: created.id, prompt: LIVE_PROMPT }));

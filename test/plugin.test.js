@@ -1021,7 +1021,8 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   const removed = [];
   ctx.session = {
     ...ctx.session,
-    create: async (input) => (asked.push(input), { location: { directory: '/x' }, data: { id: 'ses_test' } }),
+    // The real shape: a bare Session.Info, which has its own `location` (seen on OpenCode 2.5.1).
+    create: async (input) => (asked.push(input), { id: 'ses_test', title: input.title, location: { directory: '/x' } }),
     generate: async (input) => (asked.push(input), answer()),
     remove: async (input) => (removed.push(input), undefined),
   };
