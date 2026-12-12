@@ -203,7 +203,7 @@ test('the panel shows session and week meters, a session not yet started, and re
   expect(old.allowanceShape).toBe('budgets');
   expect(old.resets).toBeNull();
   const unknown = await readPanel(KEY, fakeBayLeaf({ 'https://api.bayleaf.dev/usage': () => json(200, { ...metersBody, meters: null }) }).impl);
-  expect(unknown).toMatchObject({ allowanceShape: 'unknown', allowances: [] });
+  expect(unknown).toMatchObject({ allowanceShape: 'unknown', allowances: [], resets: { available: 2 } });
   // An open session with a missing reset time is not "pending".
   const open = { unit: 'usd', used: 1, limit: 7.5, status: 'ok', started_at: '2026-12-11T16:00:00.000Z', resets_at: null };
   const noReset = await readPanel(KEY, fakeBayLeaf({ 'https://api.bayleaf.dev/usage': () => json(200, { ...metersBody, meters: { ...metersBody.meters, session: open } }) }).impl);

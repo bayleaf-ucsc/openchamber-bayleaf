@@ -143,12 +143,13 @@ function draw(root: HTMLElement, panel: Panel) {
     if (panel.allowanceShape === 'meters') {
       root.append(el('div', 'muted small', 'One allowance for Standard and Sealed. Dollars here are allowance units, not a bill.'));
     }
-    const resets = panel.resets;
-    if (resets && resets.available > 0) {
-      const count = resets.available === 1 ? '1 reset' : `${resets.available} resets`;
-      const expiry = resets.nextExpiry ? `, next expires ${day(resets.nextExpiry)}` : '';
-      root.append(el('div', 'muted small', `${count} available on your API dashboard${expiry}`));
-    }
+  }
+  // Resets are counted apart from the meters, so they show even when usage is unknown.
+  const resets = panel.resets;
+  if (resets && resets.available > 0 && (panel.allowanceShape === 'unknown' || panel.allowances?.length)) {
+    const count = resets.available === 1 ? '1 reset' : `${resets.available} resets`;
+    const expiry = resets.nextExpiry ? `, next expires ${day(resets.nextExpiry)}` : '';
+    root.append(el('div', 'muted small', `${count} available on your API dashboard${expiry}`));
   }
 
   mountSeparator(root, { label: 'BayLeaf status' });
