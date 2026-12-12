@@ -34,11 +34,68 @@ const NAMES = { openrouter: 'Standard', sealed: 'Sealed', vertex: 'Vertex', bedr
 
 const money = (n) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
 const finite = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const when = (text) => {
+  const at = typeof text === 'string' ? Date.parse(text) : NaN;
+  return Number.isFinite(at) && at >= 0 ? at : null;
+};
+
+// BayLeaf's dollar allowance (bayleaf#194): a 5-hour session opened by the first request
+// and a week ending Monday 00:00 Pacific, one pool for Standard and Sealed. When /usage
+// carries `meters`, they are the limits BayLeaf enforces, and `budgets` holds only
+// provider circuit breakers, which are not the user's allowance.
+const METERS = [
+  ['session', 'This session', 5 * 3600],
+  ['weekly', 'This week', 7 * 86_400],
+];
+
+// The shape of a /usage answer: 'meters' (dollar allowance on), 'budgets' (the older
+// per-provider daily budgets) or 'unknown' (allowance on, but BayLeaf could not read it).
+// Meters that are present but unreadable (null, malformed, no valid meter) are unknown.
+export function shapeOf(body) {
+  if (body && typeof body === 'object' && Object.hasOwn(body, 'meters') && body.meters !== undefined) {
+    const { meters } = body;
+    const readable = meters && typeof meters === 'object' && !Array.isArray(meters) && Object.keys(meterWindows(meters)).length > 0;
+    return readable ? 'meters' : 'unknown';
+  }
+  return 'budgets';
+}
+
+const PENDING = ', starts with your next request';
+
+// Operator-granted resets the user can redeem on the API dashboard: counts and the
+// next expiry only, never reasons. Null when absent or unreadable.
+export function toResets(resets) {
+  if (!resets || typeof resets !== 'object' || !Number.isInteger(resets.available) || resets.available < 0) return null;
+  return { available: resets.available, nextExpiry: when(resets.next_expiry) };
+}
+
+function meterWindows(meters) {
+  const windows = {};
+  for (const [field, name, seconds] of METERS) {
+    const meter = meters[field];
+    if (meter?.unit !== 'usd' || !finite(meter.used) || !finite(meter.limit) || meter.limit === 0) continue;
+    // A session not yet opened has no reset time: the next request starts it.
+    const pending = field === 'session' && meter.started_at === null;
+    windows[name] = {
+      // BayLeaf's own verdict wins: an exhausted meter shows as full.
+      usedPercent: meter.status === 'exhausted' ? 100 : Math.min(100, (meter.used / meter.limit) * 100),
+      windowSeconds: seconds,
+      resetAt: pending ? null : when(meter.resets_at),
+      valueLabel: `${money(meter.used)} / ${money(meter.limit)}${pending ? PENDING : ''}`,
+    };
+  }
+  return windows;
+}
 
 // BayLeaf's /usage answer, as OpenChamber's quota windows. Names show as written.
 export function toWindows(body) {
+  const shape = shapeOf(body);
+  if (shape === 'meters') return meterWindows(body.meters);
+  if (shape === 'unknown') return {};
   const windows = {};
   for (const budget of Array.isArray(body?.budgets) ? body.budgets : []) {
+    // enforced: false marks a budget the meters replaced: it limits nothing.
+    if (budget?.enforced === false) continue;
     if (budget?.status !== 'available' || !finite(budget.used) || !finite(budget.limit) || budget.limit === 0) continue;
     const name = Object.hasOwn(NAMES, budget.provider) ? NAMES[budget.provider] : undefined;
     if (!name || windows[name]) continue;
@@ -88,6 +145,7 @@ export async function readUsage(credentials, fetchImpl = fetch) {
   }
   const body = await response.json().catch(() => undefined);
   const windows = toWindows(body);
+  if (shapeOf(body) === 'unknown') return failure('BayLeaf could not read your allowance right now. Unknown does not mean used up.');
   if (Object.keys(windows).length === 0) return failure('BayLeaf reported no allowances it could read.');
   return { ok: true, configured: true, usage: { windows } };
 }
@@ -131,13 +189,28 @@ export async function readPanel(key, fetchImpl = fetch) {
   else if (refused) account = { state: 'refused' };
   else if (whoami.status === 'fulfilled' && EMAIL.test(whoami.value?.email ?? '')) account = { state: 'ok', email: whoami.value.email };
   else account = { state: 'unreachable' };
+  const shape = usage.status === 'fulfilled' ? shapeOf(usage.value) : undefined;
   const allowances = usage.status === 'fulfilled'
-    ? Object.entries(toWindows(usage.value)).map(([name, w]) => ({ name, usedPercent: w.usedPercent, label: w.valueLabel, resetAt: w.resetAt }))
+    ? Object.entries(toWindows(usage.value)).map(([name, w]) => {
+      // The panel says "starts with your next request" on its own line.
+      const pending = shape === 'meters' && name === 'This session' && usage.value.meters.session?.started_at === null;
+      return {
+        name,
+        usedPercent: w.usedPercent,
+        label: pending ? w.valueLabel.slice(0, -PENDING.length) : w.valueLabel,
+        resetAt: w.resetAt,
+        ...(pending ? { pending: true } : {}),
+      };
+    })
     : null;
   const onCampus = campus.status === 'fulfilled' ? campus.value?.campus_network : undefined;
   return {
     account,
     allowances,
+    // 'meters' (session and week), 'budgets' (older per-provider), 'unknown', or null
+    // when /usage was not read.
+    allowanceShape: shape ?? null,
+    resets: usage.status === 'fulfilled' ? toResets(usage.value?.resets) : null,
     network: onCampus === true ? 'campus' : onCampus === false ? 'off-campus' : 'unknown',
     status: status.status === 'fulfilled' ? toStatus(status.value) : { state: 'unknown' },
     checkedAt: Date.now(),

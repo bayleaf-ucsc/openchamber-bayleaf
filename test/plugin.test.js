@@ -812,6 +812,71 @@ test('doctor: a release (ZIP) install checks the latest release and is told to r
   }
 });
 
+test('doctor: reads the dollar meters when BayLeaf reports them', async () => {
+  const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+  const dispose = await plugin.setup(ctx);
+  healthy(state);
+  const breakers = [
+    { provider: 'openrouter', unit: 'usd', status: 'available', period: 'weekly', used: 49, limit: 50, resets_at: '2026-12-14T08:00:00.000Z' },
+    { provider: 'sealed', unit: 'requests', status: 'available', period: 'daily', used: 500, limit: 500, resets_at: '2026-12-12T00:00:00.000Z', enforced: false },
+  ];
+  const session = { unit: 'usd', used: 0.75, limit: 7.5, status: 'ok', started_at: '2026-12-11T16:00:00.000Z', resets_at: '2026-12-11T21:00:00.000Z' };
+  const weekly = { unit: 'usd', used: 2.5, limit: 25, status: 'ok', resets_at: '2026-12-14T08:00:00.000Z' };
+  const usage = (extra) => (routes['/usage'] = () => json(200, { budgets: breakers, ...extra }));
+
+  usage({ meters: { session, weekly } });
+  let found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('ok');
+  expect(found.finding).toContain('This session: $0.75 of $7.50 (10% used, resets 2026-12-11 21:00 UTC)');
+  expect(found.finding).toContain('This week: $2.50 of $25.00 (10% used');
+  expect(found.finding).toContain('not charges to you');
+  // Circuit breakers and the unenforced Sealed count never show as limits.
+  expect(found.finding).not.toContain('Standard:');
+  expect(found.finding).not.toContain('Sealed:');
+
+  usage({ meters: { session: { ...session, used: 0, started_at: null, resets_at: null }, weekly } });
+  found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('ok');
+  expect(found.finding).toContain('This session: not started; the next request starts a 5-hour session with $7.50');
+
+  usage({ meters: { session: { ...session, used: 7.6, status: 'exhausted' }, weekly: { ...weekly, used: 25, status: 'exhausted' } }, resets: { available: 1, next_expiry: '2026-12-20T08:00:00.000Z' } });
+  found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('problem');
+  expect(found.next).toContain("This week's allowance is used up until 2026-12-14 08:00 UTC.");
+  expect(found.next).toContain('You have 1 reset available on your dashboard');
+  expect(found.next).toContain('next expires 2026-12-20 08:00 UTC');
+
+  usage({ meters: { session: { ...session, used: 7 }, weekly } });
+  expect((await doctor(state)).find('Usage').state).toBe('warning');
+
+  usage({ meters: null });
+  found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('note');
+  expect(found.finding).toContain('Unknown does not mean used up');
+
+  usage({ meters: { session, weekly: { unit: 'usd', used: null, limit: 25 } }, resets: { available: 2, next_expiry: null } });
+  found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('note');
+  expect(found.finding).toContain('This week: unknown');
+  expect(found.finding).toContain('You have 2 resets available');
+
+  // An unknown meter keeps its explanation beside a used-up one.
+  usage({ meters: { session: { ...session, used: 8, status: 'exhausted' }, weekly: [] } });
+  found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('problem');
+  expect(found.finding).toContain('not that it is used up');
+  expect(found.next).toContain("This session's allowance is used up until 2026-12-11 21:00 UTC.");
+  usage({ meters: [] });
+  expect((await doctor(state)).find('Usage').finding).toContain('Unknown does not mean used up');
+
+  // Without meters, an unenforced budget is still never shown as a limit.
+  routes['/usage'] = () => json(200, { budgets: breakers });
+  found = (await doctor(state)).find('Usage');
+  expect(found.state).toBe('warning');
+  expect(found.finding).not.toContain('Sealed:');
+  dispose();
+});
+
 test('doctor: used-up allowance and an unreachable BayLeaf are explained', async () => {
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const dispose = await plugin.setup(ctx);
@@ -1038,6 +1103,9 @@ test('doctor: the live Sealed test runs only on request, and names a local trans
   expect(asked[1]).toEqual({ sessionID: 'ses_test', prompt: 'Reply with exactly: SEALED-OK' });
   expect(removed).toEqual([{ sessionID: 'ses_test' }]);
   expect(ok.find('Sealed test').state).toBe('ok');
+  // Accurate for request budgets and dollar meters alike.
+  expect(ok.find('Sealed test').finding).toContain('a little of your BayLeaf allowance');
+  expect(ok.raw).not.toMatch(/today's Sealed requests/);
 
   answer = async () => { throw new TypeError("undefined is not an object (evaluating 'o.baseURL')"); };
   const broken = await doctor(state, { sealed: true });

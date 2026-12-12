@@ -140,7 +140,7 @@ as a card, one line per check, each with what to do next when something is wrong
 | Duplicate Sealed | shown only when another provider (a hand-written one, or a terminal Sealed login) also points at BayLeaf Sealed |
 | Retired Sealed login | shown only when the retired `opencode auth login https://api.bayleaf.dev/sealed` is still registered, with the command to remove it |
 | Network | whether this network is on campus, so that Campus Pass would also work |
-| Usage | your allowances used today |
+| Usage | how much of your allowance you have used, and when it resets |
 
 The doctor reads OpenCode's state on your computer (the BayLeaf credentials, the list of
 integrations, plugins, models, the default model, providers and skills, and the
@@ -153,8 +153,8 @@ result: it holds your account email and your allowances, never your key or a dev
 **Testing Sealed for real.** Some Sealed failures only show when a request is made, such
 as an OpenCode update the pinned encryption plugin does not support yet. Ask the agent to
 "test BayLeaf Sealed" and it runs the doctor with `{"sealed": true}`: it also sends one
-fixed sentence ("Reply with exactly: SEALED-OK") to a Sealed model, which uses one of the
-day's Sealed requests. When the encryption cannot be set up, nothing is sent, and the
+fixed sentence ("Reply with exactly: SEALED-OK") to a Sealed model, which uses a little
+of your BayLeaf allowance. When the encryption cannot be set up, nothing is sent, and the
 doctor says what to run.
 
 One effect on BayLeaf's side: any request made with your key (the doctor's, the usage
@@ -166,12 +166,17 @@ in, even without chatting, your account stays active.
 ## Usage in OpenChamber
 
 When you signed in with the extension, OpenChamber's usage display (the Usage page,
-the header and the Work Status panel) shows your BayLeaf allowances: Standard in
-dollars and Sealed in requests, per day, with when they reset. OpenChamber asks the
+the header and the Work Status panel) shows your BayLeaf allowance, with when it resets.
+Where BayLeaf has turned on its dollar allowance, that is two meters shared by Standard
+and Sealed: this session (5 hours from your first request) and this week (until Monday
+00:00 Pacific). The dollars are units of the allowance, not a bill. Until then, it shows
+the older daily allowances: Standard in dollars and Sealed in requests. When BayLeaf
+cannot read your allowance, it says so: unknown never means used up, or unlimited. OpenChamber asks the
 extension's service for them, handing it the key OpenCode stores for this extension's
 sign-in (`bayleaf-remote`) and no other credential. The panel never sees the key.
 
-The BayLeaf panel shows the same allowances, plus the account you're signed in as,
+The BayLeaf panel shows the same allowances (and any allowance resets you can redeem on
+the API dashboard), plus the account you're signed in as,
 whether you're on the campus network, and whether BayLeaf's monitoring checks are
 passing. For the account and allowances, the service reuses the key from OpenChamber's
 last usage reading, kept in memory only: it is never written to disk, is dropped when

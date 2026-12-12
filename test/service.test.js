@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { quotaProviderSchemasV1 } from '@openchamber/sdk/schemas';
-import { readPanel, readUsage, serve, toStatus, toWindows } from '../service/main.js';
+import { readPanel, readUsage, serve, shapeOf, toResets, toStatus, toWindows } from '../service/main.js';
 
 const KEY = 'sk-bayleaf-test';
 const usageBody = {
@@ -26,6 +26,59 @@ test('maps BayLeaf budgets to usage windows, skipping unknown readings', () => {
   expect(windows['Standard'].resetAt).toBe(Date.parse('2026-12-05T00:00:00.000Z'));
   expect(windows['Standard'].windowSeconds).toBe(86_400);
   expect(windows['Sealed']).toMatchObject({ usedPercent: 0.6, valueLabel: '3 / 500 requests' });
+});
+
+// The dollar allowance (bayleaf#194): meters replace the budgets, which keep only
+// provider circuit breakers and an unenforced Sealed request count.
+const metersBody = {
+  observed_at: '2026-12-11T18:00:00.000Z',
+  budgets: [
+    { provider: 'openrouter', unit: 'usd', status: 'available', period: 'weekly', used: 1, limit: 50, remaining: 49, resets_at: '2026-12-14T08:00:00.000Z' },
+    { provider: 'sealed', unit: 'requests', status: 'available', period: 'daily', used: 3, limit: 500, remaining: 497, resets_at: '2026-12-12T00:00:00.000Z', enforced: false },
+  ],
+  meters: {
+    session: { unit: 'usd', used: 0.75, limit: 7.5, status: 'ok', started_at: '2026-12-11T16:00:00.000Z', resets_at: '2026-12-11T21:00:00.000Z' },
+    weekly: { unit: 'usd', used: 25, limit: 25, status: 'exhausted', resets_at: '2026-12-14T08:00:00.000Z' },
+  },
+  resets: { available: 2, next_expiry: '2026-12-20T08:00:00.000Z' },
+};
+
+test('prefers the dollar meters, never showing circuit breakers or unenforced budgets', () => {
+  const windows = toWindows(metersBody);
+  expect(Object.keys(windows)).toEqual(['This session', 'This week']);
+  expect(windows['This session']).toEqual({ usedPercent: 10, windowSeconds: 18_000, resetAt: Date.parse('2026-12-11T21:00:00.000Z'), valueLabel: '$0.75 / $7.50' });
+  expect(windows['This week']).toMatchObject({ usedPercent: 100, windowSeconds: 604_800, valueLabel: '$25.00 / $25.00' });
+  // Before the first request the session has no reset time.
+  const fresh = toWindows({ ...metersBody, meters: { ...metersBody.meters, session: { unit: 'usd', used: 0, limit: 7.5, status: 'ok', started_at: null, resets_at: null } } });
+  expect(fresh['This session']).toMatchObject({ usedPercent: 0, resetAt: null, valueLabel: '$0.00 / $7.50, starts with your next request' });
+  // Older budgets marked unenforced are skipped even without meters.
+  expect(Object.keys(toWindows({ budgets: metersBody.budgets }))).toEqual(['Standard']);
+  expect(shapeOf(usageBody)).toBe('budgets');
+  expect(shapeOf(metersBody)).toBe('meters');
+  expect(shapeOf({ ...metersBody, meters: null })).toBe('unknown');
+  expect(toWindows({ ...metersBody, meters: null })).toEqual({});
+  // Malformed meters are unknown too, never the circuit breakers.
+  for (const meters of [[], {}, { session: { unit: 'usd', used: 'x', limit: 7.5 } }]) {
+    expect(shapeOf({ ...metersBody, meters })).toBe('unknown');
+    expect(toWindows({ ...metersBody, meters })).toEqual({});
+  }
+  // Settled costs can pass the limit; BayLeaf's exhausted verdict shows as full.
+  const over = toWindows({ meters: { weekly: { unit: 'usd', used: 30, limit: 25, status: 'exhausted', resets_at: 'bad' } } });
+  expect(over['This week']).toMatchObject({ usedPercent: 100, resetAt: null });
+  const marked = toWindows({ meters: { session: { unit: 'usd', used: 7, limit: 7.5, status: 'exhausted', started_at: '2026-12-11T16:00:00.000Z', resets_at: null } } });
+  expect(marked['This session'].usedPercent).toBe(100);
+});
+
+test('meters that BayLeaf could not read are unknown, not used up and not the circuit breaker', async () => {
+  const credentials = { 'bayleaf-remote': { type: 'api', key: KEY } };
+  const unknown = await readUsage(credentials, async () => json(200, { ...metersBody, meters: null }));
+  expect(unknown.ok).toBe(false);
+  expect(unknown.error).toContain('Unknown does not mean used up');
+  expect(valid(unknown)).toBe(true);
+  const known = await readUsage(credentials, async () => json(200, metersBody));
+  expect(known.ok).toBe(true);
+  expect(Object.keys(known.usage.windows)).toEqual(['This session', 'This week']);
+  expect(valid(known)).toBe(true);
 });
 
 test('reads /usage with the stored key and answers what OpenChamber accepts', async () => {
@@ -133,6 +186,30 @@ test('the panel shows account, allowances, network and status, and never the key
     expect(redirect).toBe('error');
     expect(auth).toBe(url.endsWith('/whoami') || url.endsWith('/usage') ? `Bearer ${KEY}` : undefined);
   }
+});
+
+test('the panel shows session and week meters, a session not yet started, and resets', async () => {
+  const pendingSession = { unit: 'usd', used: 0, limit: 7.5, status: 'ok', started_at: null, resets_at: null };
+  const { impl } = fakeBayLeaf({ 'https://api.bayleaf.dev/usage': () => json(200, { ...metersBody, meters: { ...metersBody.meters, session: pendingSession } }) });
+  const panel = await readPanel(KEY, impl);
+  expect(panel.allowanceShape).toBe('meters');
+  expect(panel.allowances.map((a) => a.name)).toEqual(['This session', 'This week']);
+  // The pending note shows once, on its own line, not in the label too.
+  expect(panel.allowances[0]).toMatchObject({ pending: true, resetAt: null, label: '$0.00 / $7.50' });
+  expect(panel.allowances[1].pending).toBeUndefined();
+  expect(panel.resets).toEqual({ available: 2, nextExpiry: Date.parse('2026-12-20T08:00:00.000Z') });
+
+  const old = await readPanel(KEY, fakeBayLeaf().impl);
+  expect(old.allowanceShape).toBe('budgets');
+  expect(old.resets).toBeNull();
+  const unknown = await readPanel(KEY, fakeBayLeaf({ 'https://api.bayleaf.dev/usage': () => json(200, { ...metersBody, meters: null }) }).impl);
+  expect(unknown).toMatchObject({ allowanceShape: 'unknown', allowances: [], resets: { available: 2 } });
+  // An open session with a missing reset time is not "pending".
+  const open = { unit: 'usd', used: 1, limit: 7.5, status: 'ok', started_at: '2026-12-11T16:00:00.000Z', resets_at: null };
+  const noReset = await readPanel(KEY, fakeBayLeaf({ 'https://api.bayleaf.dev/usage': () => json(200, { ...metersBody, meters: { ...metersBody.meters, session: open } }) }).impl);
+  expect(noReset.allowances[0].pending).toBeUndefined();
+  expect(toResets({ available: '2' })).toBeNull();
+  expect(toResets({ available: 0, next_expiry: null })).toEqual({ available: 0, nextExpiry: null });
 });
 
 test('the panel without a key, with a refused key, and offline', async () => {

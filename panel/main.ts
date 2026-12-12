@@ -29,7 +29,10 @@ const LINKS = [
 // The service's answer (service/main.js, readPanel).
 type Panel = {
   account: { state: 'ok'; email: string } | { state: 'waiting' | 'refused' | 'unreachable' };
-  allowances: { name: string; usedPercent: number; label?: string; resetAt: number | null }[] | null;
+  allowances: { name: string; usedPercent: number; label?: string; resetAt: number | null; pending?: boolean }[] | null;
+  // Absent from a service older than the dollar allowance (bayleaf#194).
+  allowanceShape?: 'meters' | 'budgets' | 'unknown' | null;
+  resets?: { available: number; nextExpiry: number | null } | null;
   network: 'campus' | 'off-campus' | 'unknown';
   status: { state: 'up' | 'degraded'; up: number; total: number; down: string[] } | { state: 'unknown' };
   checkedAt: number;
@@ -68,7 +71,7 @@ const day = (at: number) => {
   const date = new Date(at);
   return date.toDateString() === new Date().toDateString()
     ? time(at)
-    : date.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    : date.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 };
 
 // A labelled line: name on the left, a badge or text on the right.
@@ -116,8 +119,12 @@ function draw(root: HTMLElement, panel: Panel) {
   }[panel.network];
   line(root, 'Network', network);
 
-  if (panel.allowances?.length) {
-    mountSeparator(root, { label: "Today's allowance" });
+  if (panel.allowanceShape === 'unknown') {
+    mountSeparator(root, { label: 'Allowance' });
+    line(root, 'Used so far', { label: 'Unknown right now', tone: 'neutral' });
+    root.append(el('div', 'muted small', 'BayLeaf could not read it. Unknown does not mean used up.'));
+  } else if (panel.allowances?.length) {
+    mountSeparator(root, { label: 'Allowance' });
     for (const allowance of panel.allowances) {
       const box = el('div', 'allowance');
       const head = el('div', 'line');
@@ -127,9 +134,22 @@ function draw(root: HTMLElement, panel: Panel) {
       const tone: Tone = allowance.usedPercent >= 90 ? 'error' : allowance.usedPercent >= 70 ? 'warning' : 'primary';
       mountProgress(bar, { value: allowance.usedPercent, tone, label: `${allowance.name} allowance used` });
       box.append(bar);
-      if (allowance.resetAt) box.append(el('div', 'muted small', `Resets ${day(allowance.resetAt)}`));
+      const usedUp = allowance.usedPercent >= 100;
+      if (allowance.resetAt) box.append(el('div', 'muted small', `${usedUp ? 'Used up until' : 'Resets'} ${day(allowance.resetAt)}`));
+      else if (allowance.pending) box.append(el('div', 'muted small', 'Starts with your next request'));
+      else if (usedUp) box.append(el('div', 'muted small', 'Used up'));
       root.append(box);
     }
+    if (panel.allowanceShape === 'meters') {
+      root.append(el('div', 'muted small', 'One allowance for Standard and Sealed. Dollars here are allowance units, not a bill.'));
+    }
+  }
+  // Resets are counted apart from the meters, so they show even when usage is unknown.
+  const resets = panel.resets;
+  if (resets && resets.available > 0 && (panel.allowanceShape === 'unknown' || panel.allowances?.length)) {
+    const count = resets.available === 1 ? '1 reset' : `${resets.available} resets`;
+    const expiry = resets.nextExpiry ? `, next expires ${day(resets.nextExpiry)}` : '';
+    root.append(el('div', 'muted small', `${count} available on your API dashboard${expiry}`));
   }
 
   mountSeparator(root, { label: 'BayLeaf status' });
