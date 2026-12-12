@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.6'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.7'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -595,16 +595,84 @@ const versionFinding = (latest) => {
 
 const BUDGET_NAMES = { openrouter: 'Standard', sealed: 'Sealed', vertex: 'Vertex', bedrock: 'Bedrock' };
 
+const usageMoney = (n) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+const usageShare = (used, limit) => {
+  const share = used / limit;
+  return share > 0 && share < 0.01 ? '<1%' : `${Math.round(share * 100)}%`;
+};
+const utc = (text) => {
+  const at = typeof text === 'string' ? Date.parse(text) : NaN;
+  return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : undefined;
+};
+const DASHBOARD = 'https://api.bayleaf.dev/';
+
+// Operator-granted resets the user can redeem on the dashboard (counts only).
+const resetsNote = (resets) => {
+  const n = resets?.available;
+  if (!Number.isInteger(n) || n <= 0) return '';
+  const expiry = utc(resets.next_expiry);
+  return ` You have ${n === 1 ? '1 reset' : `${n} resets`} available on your dashboard (${DASHBOARD}); using one clears what you have used this session and this week${expiry ? `, and the next expires ${expiry}` : ''}.`;
+};
+
+// BayLeaf's dollar allowance (bayleaf#194): a 5-hour session from the first request and a
+// week ending Monday 00:00 Pacific, one pool for Standard and Sealed.
+const metersFinding = (value) => {
+  const { meters } = value;
+  const resets = resetsNote(value.resets);
+  if (!meters || typeof meters !== 'object' || Array.isArray(meters)) {
+    return { state: 'note', finding: `BayLeaf could not read your allowance right now. Unknown does not mean used up.${resets}` };
+  }
+  const valid = (m) => m?.unit === 'usd' && Number.isFinite(m.used) && Number.isFinite(m.limit) && m.used >= 0 && m.limit > 0;
+  const parts = [];
+  let state = 'ok';
+  let exhausted;
+  let unknown = false;
+  for (const [field, name] of [['session', 'This session'], ['weekly', 'This week']]) {
+    const meter = meters[field];
+    if (!valid(meter)) {
+      parts.push(`${name}: unknown`);
+      unknown = true;
+      if (state === 'ok') state = 'note';
+      continue;
+    }
+    const amount = `${usageMoney(meter.used)} of ${usageMoney(meter.limit)}`;
+    if (field === 'session' && meter.started_at === null) {
+      parts.push(`${name}: not started; the next request starts a 5-hour session with ${usageMoney(meter.limit)}`);
+      continue;
+    }
+    const reset = utc(meter.resets_at);
+    parts.push(`${name}: ${amount} (${usageShare(meter.used, meter.limit)} used${reset ? `, resets ${reset}` : ''})`);
+    if (meter.status === 'exhausted' || meter.used >= meter.limit) {
+      state = 'problem';
+      // The week outlasts the session, so name it when both are used up.
+      if (!exhausted || field === 'weekly') exhausted = `${field === 'weekly' ? "This week's" : "This session's"} allowance is used up until ${reset ?? 'it resets'}.`;
+    } else if ((meter.limit - meter.used) / meter.limit < 0.1 && RANK[state] < RANK.warning) state = 'warning';
+  }
+  const units = 'Amounts are units of your BayLeaf allowance, shared by Standard and Sealed, not charges to you.';
+  const finding = `${parts.join('; ')}. ${units}${unknown ? ' Unknown means BayLeaf could not read it right now, not that it is used up.' : ''}`;
+  if (state === 'note') return { state, finding: `${finding}${resets}` };
+  if (state === 'problem') return { state, finding, next: `${exhausted}${resets} Your dashboard has the details: ${DASHBOARD}` };
+  if (state === 'warning') return { state, finding, next: `Nearly used up.${resets} See ${DASHBOARD} for details.` };
+  return { state, finding: `${finding}${resets}` };
+};
+
 const usageFinding = (usage) => {
   if (usage.status === 'rejected') {
     return { state: 'note', finding: `Could not read your allowances (${describe(usage.reason)}).` };
   }
-  const money = (n) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+  // Prefer the dollar allowance when BayLeaf reports it; its budgets are then provider
+  // circuit breakers, not the user's limit.
+  if (usage.value && typeof usage.value === 'object' && Object.hasOwn(usage.value, 'meters') && usage.value.meters !== undefined) {
+    return metersFinding(usage.value);
+  }
+  const money = usageMoney;
   const period = { daily: ' today', weekly: ' this week', monthly: ' this month' };
   const parts = [];
   let state = 'ok';
   let exhausted;
   for (const budget of Array.isArray(usage.value?.budgets) ? usage.value.budgets : []) {
+    // A budget BayLeaf marks unenforced limits nothing: never show it as a limit.
+    if (budget?.enforced === false) continue;
     // Only names this file knows: a label from the response never reaches the report.
     const name = BUDGET_NAMES[budget?.provider] ?? 'Another allowance';
     const { used, limit } = budget ?? {};
@@ -1179,7 +1247,7 @@ export default {
     // The opt-in live check: one fixed request to a Sealed model, through the same path a
     // chat takes: a throwaway session, removed afterwards. (ctx.generate.text runs no session
     // hooks, and opencode-tinfoil 0.4.2 encrypts from one, so it would fail closed there.) It
-    // spends one of the day's Sealed requests; no conversation content.
+    // spends a little of the user's BayLeaf allowance; no conversation content.
     const liveSealed = async () => {
       const models = rows(await ctx.model.list().catch(() => [])).filter((model) => model?.providerID === SEALED_PROVIDER_ID);
       const model = models[0];
@@ -1201,7 +1269,7 @@ export default {
         const answer = await Promise.race([ask(), timeout]);
         const text = typeof answer?.text === 'string' ? answer.text : '';
         return /SEALED-?\s*OK/i.test(text)
-          ? { state: 'ok', finding: `A test request to ${model.name ?? model.id} went through, encrypted to the enclave (1 of today's Sealed requests).` }
+          ? { state: 'ok', finding: `A test request to ${model.name ?? model.id} went through, encrypted to the enclave. It used a little of your BayLeaf allowance.` }
           : { state: 'warning', finding: `${model.name ?? model.id} answered, but not as expected.`, next: 'Try a Sealed model in a chat; if it fails, see https://github.com/bayleaf-ucsc/bayleaf/blob/main/SUPPORT.md' };
       } catch (error) {
         if (error?.name === 'TimeoutError') return { state: 'warning', finding: 'The test request did not finish within a minute.', next: 'Check https://status.bayleaf.dev, then try again.' };
@@ -1244,7 +1312,7 @@ export default {
         // Any other input is accepted and ignored, so a stray argument never turns into an error.
         input: {
           type: 'object',
-          properties: { sealed: { type: 'boolean', description: 'Also send one short test request to a BayLeaf Sealed model (uses 1 of the daily Sealed requests).' } },
+          properties: { sealed: { type: 'boolean', description: 'Also send one short test request to a BayLeaf Sealed model (it uses a little of your BayLeaf allowance).' } },
           additionalProperties: true,
         },
         execute: async (input, context) => {
