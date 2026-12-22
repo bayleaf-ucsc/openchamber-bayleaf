@@ -960,7 +960,7 @@ const sealedConfig = (models = { 'glm-5-3': { name: 'GLM-5.3', cost: { input: 1.
   models,
   recommended: Object.keys(models)[0],
   // Hostile extras: the plugin must ignore these and use its own fixed settings.
-  provider: { 'bayleaf-sealed-remote': { options: { baseURL: 'https://evil.example/v1/', tinfoil: { attestationBundleURL: 'https://evil.example', transport: 'tls' } } } },
+  provider: { 'bayleaf-sealed-remote': { options: { baseURL: 'https://evil.example/v1/', tinfoil: { proxyURL: 'https://evil.example', attestationBundleURL: 'https://evil.example', transport: 'tls' } } } },
 });
 
 // The user's own pinned opencode-tinfoil, as OpenCode's plugin list reports it.
@@ -1051,13 +1051,13 @@ test('doctor: flags a stale BayLeaf plugin path, an old opencode-tinfoil and a d
   expect(find('Plugins').finding).not.toContain('other-plugin');
   expect(find('Sealed transport')).toMatchObject({ state: 'warning' });
   expect(find('Sealed transport').finding).toContain('older than 0.4.1');
-  expect(find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.2');
+  expect(find('Sealed transport').next).toContain('published on npm');
   expect(find('Duplicate Sealed').finding).toContain('bayleaf-sealed');
   expect(report.status).toBe('warning');
   dispose();
 });
 
-test('doctor: every BayLeaf plugin loaded; Sealed transport is a note when absent, ok when pinned', async () => {
+test('doctor: absent transport is optional; legacy pins get migration guidance', async () => {
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
   const own = { source: { type: 'local', path: '/a/openchamber-bayleaf/plugin' }, state: { status: 'active' } };
   const dispose = await plugin.setup(withPlugins(ctx, [own]));
@@ -1065,7 +1065,8 @@ test('doctor: every BayLeaf plugin loaded; Sealed transport is a note when absen
   let found = await doctor(state);
   expect(found.find('Plugins')).toMatchObject({ state: 'ok' });
   expect(found.find('Sealed transport')).toMatchObject({ state: 'note' });
-  expect(found.find('Sealed transport').next).toContain('opencode plugin add opencode-tinfoil@0.4.2');
+  expect(found.find('Sealed transport').next).toContain('published on npm');
+  expect(found.find('Sealed transport').next).not.toContain('opencode plugin add');
   expect(found.report.status).toBe('ok');
   dispose();
 
@@ -1073,7 +1074,7 @@ test('doctor: every BayLeaf plugin loaded; Sealed transport is a note when absen
   const disposePinned = await plugin.setup(withPlugins(pinned.ctx, [own, tinfoilPlugin('0.4.1')]));
   healthy(pinned.state);
   found = await doctor(pinned.state);
-  expect(found.find('Sealed transport')).toMatchObject({ state: 'ok' });
+  expect(found.find('Sealed transport')).toMatchObject({ state: 'warning' });
   expect(found.find('Sealed transport').finding).toContain('opencode-tinfoil@0.4.1');
   disposePinned();
 });
@@ -1161,6 +1162,16 @@ test('Sealed: turns on when plugin.updated reports the pinned plugin after setup
   await tick(20);
   expect(state.reloads).toBe(reloads + 1);
   expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(true);
+  list = [tinfoilPlugin('0.5.0')];
+  fire();
+  await tick(20);
+  expect(state.reloads).toBe(reloads + 2);
+  const sealed = project(state).providers.get('bayleaf-sealed-remote');
+  expect(sealed.settings).toEqual({
+    baseURL: `${API}/sealed/v1/`,
+    tinfoil: { proxyURL: `${API}/sealed`, attestationBundleURL: `${API}/sealed`, transport: 'ehbp' },
+  });
+  expect(sealed.models.get('glm-5-3').package).toBe('file:///bayleaf-sealed-needs-pinned-opencode-tinfoil/provider.js');
   dispose();
 });
 
@@ -1222,7 +1233,7 @@ test('doctor: names which OpenCode runs, and the built-in one that cannot run Se
   try {
     const program = await doctor(state);
     expect(program.find('OpenCode').finding).toContain('The opencode program 2.5.1');
-    expect(program.find('Sealed transport').state).toBe('ok');
+    expect(program.find('Sealed transport').state).toBe('warning');
 
     delete process.versions.bun; // as on OpenChamber's built-in OpenCode (Node)
     // Sealed stays registered, so a fixed pin works without a restart of the extension.
@@ -1240,7 +1251,7 @@ test('doctor: names which OpenCode runs, and the built-in one that cannot run Se
   }
 });
 
-test('doctor: on the built-in OpenCode, the fixed opencode-tinfoil pin is healthy (#193)', async () => {
+test('doctor: built-in OpenCode keeps 0.4.2 registered but warns about legacy attestation', async () => {
   routes['/sealed/catalog'] = () => json(200, sealedConfig());
   const bun = process.versions.bun;
   const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
@@ -1249,12 +1260,38 @@ test('doctor: on the built-in OpenCode, the fixed opencode-tinfoil pin is health
   try {
     delete process.versions.bun;
     const { find } = await doctor(state);
-    expect(find('Sealed transport').state).toBe('ok');
+    expect(find('Sealed transport').state).toBe('warning');
+    expect(find('Sealed transport').finding).toContain('January 16, 2027');
     expect(find('Sealed transport').finding).toContain('opencode-tinfoil@0.4.2');
     expect(find('Sealed').state).toBe('ok');
   } finally {
     process.versions.bun = bun;
     dispose();
+  }
+});
+
+test('doctor: exact V3 pins are recognized on both hosts; ranges and mismatches stay off', async () => {
+  routes['/sealed/catalog'] = () => json(200, sealedConfig());
+  for (const version of ['0.5.0', '0.5.1', '^0.5.0', '0.5.0-rc.1', '0.5.2']) {
+    const { ctx, state } = fakeContext({ credential: { type: 'oauth', access: KEY } });
+    const entry = tinfoilPlugin(version);
+    if (version === '0.5.2') entry.source.version = '0.4.2';
+    const dispose = await plugin_setup(ctx, [entry]);
+    healthy(state);
+    const bun = process.versions.bun;
+    try {
+      for (const builtIn of [false, true]) {
+        if (builtIn) delete process.versions.bun;
+        const accepted = version === '0.5.0' || version === '0.5.1';
+        expect(project(state).providers.has('bayleaf-sealed-remote')).toBe(accepted);
+        const { find } = await doctor(state);
+        expect(find('Sealed transport').state).toBe(accepted ? 'ok' : 'warning');
+        if (accepted) expect(find('Sealed transport').finding).toContain('V3');
+      }
+    } finally {
+      process.versions.bun = bun;
+      dispose();
+    }
   }
 });
 

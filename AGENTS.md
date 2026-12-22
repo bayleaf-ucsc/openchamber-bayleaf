@@ -47,6 +47,11 @@ satellite of the BayLeaf monorepo
   which only that plugin's transform replaces with its own `provider.js`. Never bundle
   the transport, never let a model fall back to the bare `opencode-tinfoil/provider`
   (npm `latest`), and keep `SEALED_SETTINGS` fixed in code, never from the response.
+  `TINFOIL_MIN` preserves existing pins during migration. `TINFOIL_V3` gates the
+  explicit `/sealed` EHBP `proxyURL`; `attestationBundleURL` names that same
+  mount for both V3 relays. Refresh providers on pin changes. The setup skill
+  is hosted by the BayLeaf API. Check release availability before recommending
+  an exact install command.
   OpenCode lists no plugins during setup; the `plugin.updated` listener rechecks.
 - **No state at module level.** OpenCode runs one plugin instance per location; keep
   all state inside `setup()`.

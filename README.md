@@ -136,7 +136,7 @@ as a card, one line per check, each with what to do next when something is wrong
 | OpenCode Zen | whether Zen is hidden |
 | Skills | BayLeaf skills listed more than once |
 | Plugins | BayLeaf or `opencode-tinfoil` entries in your OpenCode config that failed to load, such as the path of a copy that was removed |
-| Sealed transport | the `opencode-tinfoil` pinned in your own OpenCode config: none (Sealed is off; the command to turn it on), too old, unpinned or failed (what to run), or the version in use and whether a newer one is out |
+| Sealed transport | the `opencode-tinfoil` pinned in your own OpenCode config, whether it supports V3 attestation, and how to check for a verified release |
 | Duplicate Sealed | shown only when another provider (a hand-written one, or a terminal Sealed login) also points at BayLeaf Sealed |
 | Retired Sealed login | shown only when the retired `opencode auth login https://api.bayleaf.dev/sealed` is still registered, with the command to remove it |
 | Network | whether this network is on campus, so that Campus Pass would also work |
@@ -218,10 +218,12 @@ Other parties take part, outside the plugin and the service:
   you in through UCSC's identity provider (via CILogon) if you are not signed in yet.
 - **OpenCode itself**, when you chat with a BayLeaf model: it sends the conversation
   to `https://api.bayleaf.dev/v1/chat/completions` with your key.
-- **OpenCode itself**, when you turn Sealed on (`opencode plugin add
-  opencode-tinfoil@0.4.2`): it installs that exact version from npm (npm sees your
-  network address). When you chat with a BayLeaf Sealed model, it fetches the enclave's attestation bundle through `https://api.bayleaf.dev/sealed`,
-  verifies it on your computer, and sends the conversation encrypted to
+- **OpenCode itself**, when you turn Sealed on: it installs the exact plugin version
+  you pin from npm (npm sees your network address). With V3, the plugin requests
+  router and enclave attestation through `https://api.bayleaf.dev/sealed/router-attestation`
+  and `https://api.bayleaf.dev/sealed/.well-known/tinfoil-attestation`. Legacy pins
+  use the earlier bundle relay under the same `/sealed` mount. The plugin verifies
+  the evidence on your computer and sends the conversation encrypted to
   `https://api.bayleaf.dev/sealed/v1/` with your key.
 
 The key BayLeaf hands over is your existing BayLeaf API key (it creates one if you
@@ -258,20 +260,27 @@ never falls back to the plaintext lane.
 
 ### Turning Sealed on
 
-Sealed is off until you add its encryption plugin to your own OpenCode settings, once:
+Sealed requires an exact `opencode-tinfoil` pin in your own OpenCode settings.
+**Upgrade legacy pins before January 16, 2027**, when Tinfoil retires the old
+attestation path. The extension keeps existing 0.4.1 and 0.4.2 pins registered
+during the transition. On OpenChamber's built-in OpenCode, 0.4.1 lists models
+but cannot answer ([bayleaf#193](https://github.com/bayleaf-ucsc/bayleaf/issues/193)).
 
-```sh
-opencode plugin add opencode-tinfoil@0.4.2
-```
+For a new setup or upgrade, check **BayLeaf Sealed in OpenCode** in
+[BayLeaf's setup guide](https://api.bayleaf.dev/llms.txt) or ask for the hosted
+`bayleaf-sealed` skill. The first V3 target is `opencode-tinfoil` 0.5.0.
+Wait until BayLeaf confirms V3 support and npm publishes the recommended version.
+Before removing a working pin, verify the exact release in an empty directory
+with `npm install opencode-tinfoil@<version>` and `npm audit signatures`.
+Check for verified provenance. Remove the old entry with `opencode plugin remove
+opencode-tinfoil@<old-version>`, then run `opencode plugin add opencode-tinfoil@<version>`
+with the verified version. Keep exactly one pin. Run the BayLeaf doctor again.
 
 The BayLeaf Sealed models appear, usually within a minute (otherwise Settings > General >
 Restart server). No `opencode` command? Install it with
 `curl -fsSL https://opencode.ai/v2/install | bash` and open a new terminal. Sealed needs
 OpenCode 2.4.5 or later; when OpenChamber bundles an older one, the extension keeps Sealed
-off and the doctor says so. Sealed on OpenChamber's built-in OpenCode needs
-`opencode-tinfoil` 0.4.2 or later ([bayleaf#193](https://github.com/bayleaf-ucsc/bayleaf/issues/193)):
-with 0.4.1 the Sealed models appear there but cannot answer. The doctor says which OpenCode
-it runs in and, with an older pin on the built-in one, how to move to 0.4.2. The extension does not ship
+off and the doctor says so. The extension does not ship
 or choose that code. It marks its Sealed provider, and the plugin you pinned takes over
 its models, running its own copy of the encryption. So the version that encrypts your
 prompts is the one you chose, and it changes only when you run that command again with a

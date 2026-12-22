@@ -37,7 +37,7 @@
 // no AbortSignal and no attempt ID, so a plugin cannot tell that the user cancelled a
 // sign-in. See "Known limits" in README.md.
 
-const VERSION = '0.4.7'; // package.json's version; a test keeps them equal
+const VERSION = '0.4.8'; // package.json's version; a test keeps them equal
 // Which build this is. scripts/build-release.mjs stamps 'release' into the ZIP it
 // publishes (installed from RELEASE_ZIP_URL); a Git install, a branch archive or a local
 // folder keeps 'source'. OpenChamber offers updates only for Git installs, so the doctor
@@ -402,10 +402,11 @@ const restartFinding = (installed) =>
 // or (below 0.4.0) cannot build models on OpenCode 2.4 at all.
 const TINFOIL_PACKAGE = 'opencode-tinfoil';
 const TINFOIL_MIN = '0.4.1';
-// The release to pin for new setups: the first that also works on OpenChamber's built-in
-// OpenCode. TINFOIL_MIN stays lower because 0.4.1 still works on the opencode program.
-const TINFOIL_RECOMMENDED = '0.4.2';
-const TINFOIL_ADD = `opencode plugin add ${TINFOIL_PACKAGE}@${TINFOIL_RECOMMENDED}`;
+// Keep existing, exactly pinned installs registered during the transition. A
+// candidate version is not evidence that npm and both relays are ready.
+const TINFOIL_V3 = '0.5.0';
+const usesV3 = (version) => Boolean(version) && compareVersions(version, TINFOIL_V3) >= 0;
+const TINFOIL_SETUP = `Check BayLeaf Sealed in OpenCode at ${API}/llms.txt. Wait until it confirms V3 support and the exact release (${TINFOIL_V3} or later) is published on npm. Verify provenance with npm audit signatures before replacing any pin. Keep exactly one ${TINFOIL_PACKAGE} entry, then restart OpenChamber.`;
 // The oldest OpenCode the pinned opencode-tinfoil builds models for (its model API moved
 // from `route` to `api` in 2.4.5). OpenChamber bundles its own OpenCode, which can lag.
 const OPENCODE_MIN_FOR_SEALED = '2.4.5';
@@ -429,7 +430,7 @@ const SHARED_SERVICE = `Use the opencode program instead: in a terminal run open
 const builtInSealedFinding = (version) => ({
   state: 'warning',
   finding: `BayLeaf Sealed cannot answer here: ${TINFOIL_PACKAGE}@${version} does not yet work on OpenChamber's built-in OpenCode (known issue, https://github.com/bayleaf-ucsc/bayleaf/issues/193). Sealed models may still be listed, but requests fail with "Invalid bayleaf-sealed-remote/chat-completions stream event"; nothing is sent unencrypted. Standard BayLeaf works as usual.`,
-  next: `Pin the fixed release: in a terminal run opencode plugin remove ${TINFOIL_PACKAGE}@${version}, then ${TINFOIL_ADD}, then restart OpenChamber (Settings > General > Restart server). Or: ${SHARED_SERVICE}`,
+  next: `${TINFOIL_SETUP} For temporary access before January 16, 2027: ${SHARED_SERVICE}`,
 });
 const openCodeFinding = (version) => {
   const v = version ? ` ${version}` : '';
@@ -509,16 +510,23 @@ const pinnedTransport = (list) => {
 
 const transportFinding = (transport) => {
   if (transport.version) {
+    if (!usesV3(transport.version)) {
+      return {
+        state: 'warning',
+        finding: `Sealed encryption: ${TINFOIL_PACKAGE}@${transport.version} uses legacy attestation. Upgrade before January 16, 2027 to keep using Sealed.`,
+        next: TINFOIL_SETUP,
+      };
+    }
     return transport.outdated
-      ? { state: 'note', finding: `Sealed encryption: ${TINFOIL_PACKAGE}@${transport.version}, pinned in your OpenCode config. A newer release is on npm.`, next: `When you choose to update: opencode plugin add ${TINFOIL_PACKAGE}@<version>, then restart OpenChamber. Releases carry provenance; check with npm audit signatures.` }
-      : { state: 'ok', finding: `Sealed encryption: ${TINFOIL_PACKAGE}@${transport.version}, pinned in your OpenCode config.` };
+      ? { state: 'note', finding: `Sealed V3 encryption: ${TINFOIL_PACKAGE}@${transport.version}, pinned in your OpenCode config. A newer release is on npm.`, next: TINFOIL_SETUP }
+      : { state: 'ok', finding: `Sealed V3 encryption: ${TINFOIL_PACKAGE}@${transport.version}, pinned in your OpenCode config.` };
   }
   if (transport.missing === 'none') {
     // Sealed is opt-in: not having it is not a problem to fix.
     return {
       state: 'note',
       finding: 'BayLeaf Sealed is off: it needs its encryption plugin pinned in your own OpenCode config, and there is none. Standard BayLeaf works as usual.',
-      next: `Only if you want Sealed: run in a terminal ${TINFOIL_ADD} (no opencode command? install it with ${CLI_INSTALL}, then open a new terminal). OpenChamber usually picks it up within a minute; if not, use Settings > General > Restart server.`,
+      next: `Only if you want Sealed: ${TINFOIL_SETUP}`,
     };
   }
   const why = {
@@ -530,7 +538,7 @@ const transportFinding = (transport) => {
   return {
     state: 'warning',
     finding: `${why} Standard BayLeaf works as usual.`,
-    next: `Keep exactly one ${TINFOIL_PACKAGE} entry, ${TINFOIL_MIN} or newer: remove the others from "plugin" or "plugins" in ~/.config/opencode/opencode.json, and if none is left run ${TINFOIL_ADD}. Then restart OpenChamber.`,
+    next: TINFOIL_SETUP,
   };
 };
 
@@ -819,7 +827,7 @@ export default {
       next.transport = ownTransport ?? applied.transport;
       applied = next;
       if (before.key) await setStatus(before.connection, status);
-      const state = JSON.stringify([next.config ?? null, next.skills, next.sealed ?? null, Boolean(next.transport.version)]);
+      const state = JSON.stringify([next.config ?? null, next.skills, next.sealed ?? null, next.transport.version]);
       if (!reload) reloaded = state;
       else if (state !== reloaded) {
         await reloadAll();
@@ -857,8 +865,8 @@ export default {
 
     // OpenCode lists no plugins while they are still setting up (this one included), and
     // announces the full list with plugin.updated moments later. Recheck the pinned
-    // transport then, with no network request, and reload providers only if Sealed's
-    // availability changed.
+    // transport then, with no network request. A pin change also changes the
+    // provider code and can switch from legacy settings to an explicit V3 proxy.
     void (async () => {
       try {
         for await (const _event of ctx.event.subscribe({ types: ['plugin.updated'], signal: lifetime.signal })) {
@@ -867,7 +875,7 @@ export default {
           const transport = pinnedTransport(rows(plugins));
           if (JSON.stringify(transport) === JSON.stringify(applied.transport)) continue;
           applied = { ...applied, transport };
-          const state = JSON.stringify([applied.config ?? null, applied.skills, applied.sealed ?? null, Boolean(transport.version)]);
+          const state = JSON.stringify([applied.config ?? null, applied.skills, applied.sealed ?? null, transport.version]);
           if (state !== reloaded) {
             reloaded = state;
             await reloadAll();
@@ -991,6 +999,8 @@ export default {
         provider.activation = 'auto';
         provider.package = TINFOIL_PROVIDER;
         provider.settings = { ...provider.settings, ...structuredClone(SEALED_SETTINGS) };
+        // In V3 the pinned plugin uses attestationBundleURL for both relays.
+        if (usesV3(applied.transport.version)) provider.settings.tinfoil.proxyURL = `${API}/sealed`;
       });
       for (const [id, entry] of Object.entries(applied.sealed)) {
         providers.models.update(SEALED_PROVIDER_ID, id, (model) => {
@@ -1280,7 +1290,7 @@ export default {
           return {
             state: 'problem',
             finding: 'The pinned encryption plugin did not take over the BayLeaf Sealed models, so OpenCode refused the request and nothing was sent.',
-            next: `Check the Plugins and Sealed transport lines above; run ${TINFOIL_ADD} if needed, then restart OpenChamber.`,
+            next: `Check the Plugins and Sealed transport lines above. ${TINFOIL_SETUP}`,
           };
         }
         // The stream arrived and decrypted, but this OpenCode could not decode it (#193).
